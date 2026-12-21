@@ -290,10 +290,7 @@ class KeydSourceEditor(QPlainTextEdit):
         end_block = document.findBlock(selection_end)
         start_line = start_block.blockNumber()
         end_line = end_block.blockNumber()
-        if (
-            selection_end > selection_start
-            and end_block.position() == selection_end
-        ):
+        if selection_start < selection_end == end_block.position():
             end_line -= 1
 
         last_line = len(lines) - 1
