@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QPersistentModelIndex,
     QRect,
+    QRectF,
     QSize,
     Qt,
     QUrl,
@@ -76,15 +77,25 @@ def _join(names) -> str:
 
 
 def entry_pills(entry: LibraryEntry) -> list[tuple[str, Tone]]:
-    """Return the status pills shown for ``entry``, left to right."""
-    pills = [("Enabled", Tone.POSITIVE) if entry.enabled else ("Disabled", Tone.MUTED)]
-    if entry.state is SyncState.APPLIED:
-        pills.append(("Applied", Tone.POSITIVE))
-    else:
-        pills.append(("Not applied", Tone.WARNING))
+    """Return the status pills shown for ``entry``, left to right.
+
+    Enabled configs are outlined instead of labelled.
+    """
+    pills = [
+        (
+            ("Applied", Tone.POSITIVE)
+            if entry.state is SyncState.APPLIED
+            else ("Not applied", Tone.WARNING)
+        )
+    ]
     if entry.conflicts:
         pills.append(("Conflict", Tone.NEGATIVE))
     return pills
+
+
+def display_order(entries: list[LibraryEntry]) -> list[LibraryEntry]:
+    """List enabled configs first, each group alphabetically."""
+    return sorted(entries, key=lambda entry: (not entry.enabled, entry.name))
 
 
 def entry_tooltip(entry: LibraryEntry) -> str:
@@ -131,10 +142,15 @@ def row_color(
 
 
 class ConfigItemDelegate(QStyledItemDelegate):
-    """Paints a row as filename, device summary and outline status pills."""
+    """Paints a row as filename, device summary and outline status pills.
+
+    Rows of enabled configs get a rounded outline.
+    """
 
     MARGIN = 10
     PILL_SPACING = 6
+    OUTLINE_INSET = 2
+    OUTLINE_WIDTH = 2
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -185,6 +201,17 @@ class ConfigItemDelegate(QStyledItemDelegate):
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if entry.enabled:
+            inset = self.OUTLINE_INSET + self.OUTLINE_WIDTH / 2
+            outline = QRectF(opt.rect).adjusted(inset, inset, -inset, -inset)
+            painter.setPen(
+                QPen(
+                    row_color(Tone.POSITIVE, palette, selected, enabled),
+                    self.OUTLINE_WIDTH,
+                )
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(outline, 6, 6)
         painter.setFont(normal)
         pad = metrics.horizontalAdvance(" ") * 2
         pill_height = metrics.height() + 4
@@ -381,7 +408,7 @@ class ConfigSelector(QWidget):  # pylint: disable=too-many-instance-attributes
 
     def _reload(self, select: str | None) -> None:
         self._delegate.device_names = connected_device_names()
-        entries = library.library_entries()
+        entries = display_order(library.library_entries())
 
         notices = []
         missing = library.system_only_configs()

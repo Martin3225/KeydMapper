@@ -39,23 +39,20 @@ def _accept_dialog():
     )
 
 
-def test_lists_library_configs_with_entries(config_dirs) -> None:
-    """Rows list library files in order and carry their entries."""
+def test_lists_enabled_configs_first_with_their_entries(config_dirs) -> None:
+    """Enabled configs lead the list; each group is alphabetical."""
     local, system = config_dirs
-    (local / "b.conf").write_text(SOURCE)
-    (local / "a.disabled").write_text(SOURCE)
+    for name in ("d.disabled", "c.conf", "b.conf", "a.disabled"):
+        (local / name).write_text(SOURCE.replace("1234", name[0] * 4))
     (local / "notes.txt").write_text("ignored")
-    (system / "b.conf").write_text(SOURCE)
+    (system / "b.conf").write_text(SOURCE.replace("1234", "bbbb"))
 
     selector = ConfigSelector()
 
-    assert _names(selector) == ["a.disabled", "b.conf"]
-    entry = selector.config_list.item(1).data(ENTRY_ROLE)
+    assert _names(selector) == ["b.conf", "c.conf", "a.disabled", "d.disabled"]
+    entry = selector.config_list.item(0).data(ENTRY_ROLE)
     assert entry.name == "b.conf" and entry.state is SyncState.APPLIED
-    assert entry_pills(entry) == [
-        ("Enabled", Tone.POSITIVE),
-        ("Applied", Tone.POSITIVE),
-    ]
+    assert entry_pills(entry) == [("Applied", Tone.POSITIVE)]
     assert selector.notice_label.isHidden()
     assert selector.config_list.currentRow() == 0
 
@@ -116,7 +113,7 @@ def test_duplicate_creates_a_disabled_copy_and_selects_it(config_dirs) -> None:
         selector.duplicate_action.trigger()
 
     assert (local / "kb-copy.disabled").read_text() == SOURCE
-    assert _names(selector) == ["kb-copy.disabled", "kb.conf"]
+    assert _names(selector) == ["kb.conf", "kb-copy.disabled"]
     assert selector.selected_entry().name == "kb-copy.disabled"
     assert "Created kb-copy.disabled" in selector.status_label.text()
 
