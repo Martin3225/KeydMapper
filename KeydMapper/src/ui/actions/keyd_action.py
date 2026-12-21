@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 from ui.actions.base import ConfigActionWidget
 from ui.key_item import KeyItem
+from ui.theme import Tone, set_tone
 
 if TYPE_CHECKING:
     from ui.config_editor import ConfigEditor
@@ -79,7 +80,7 @@ class KeydActionEditor(ConfigActionWidget):
 
         self._description = QLabel()
         self._description.setWordWrap(True)
-        self._description.setStyleSheet("color: #777;")
+        set_tone(self._description, Tone.MUTED)
         layout.addWidget(self._description)
 
         self._fields_container = QWidget()

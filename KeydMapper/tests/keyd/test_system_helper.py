@@ -267,15 +267,164 @@ def test_privileged_helper_rejects_unsafe_names(
         privileged_helper._validated_name(name)
 
 
-def test_privileged_helper_cannot_delete_an_unrelated_config(
+def test_privileged_rename_installs_new_name_and_removes_old(
     privileged_helper: ModuleType,
+    tmp_path: Path,
 ):
-    """old-name is restricted to the matching enable/disable counterpart."""
-    with pytest.raises(privileged_helper.ApplyError, match="same base"):
-        privileged_helper._validate_rename_pair(
-            "keyboard.conf",
-            "unrelated.disabled",
-        )
+    """A rename to another base name is one apply transaction."""
+    old_target = tmp_path / "keyboard.conf"
+    old_target.write_bytes(b"previous")
+    privileged_helper.CONFIG_DIRECTORY = str(tmp_path)
+    privileged_helper._check_system_paths = MagicMock()
+    privileged_helper._run_checked = MagicMock()
+
+    privileged_helper.apply(b"renamed", "laptop.disabled", "keyboard.conf")
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "laptop.disabled"
+    ]
+    assert (tmp_path / "laptop.disabled").read_bytes() == b"renamed"
+
+
+def test_privileged_remove_deletes_config_and_restarts_keyd(
+    privileged_helper: ModuleType,
+    tmp_path: Path,
+):
+    """Removal leaves no file or backup behind and restarts keyd."""
+    (tmp_path / "keyboard.conf").write_bytes(b"installed")
+    privileged_helper.CONFIG_DIRECTORY = str(tmp_path)
+    privileged_helper._check_system_paths = MagicMock()
+    privileged_helper._run_checked = MagicMock()
+
+    privileged_helper.remove("keyboard.conf")
+
+    assert not list(tmp_path.iterdir())
+    privileged_helper._run_checked.assert_called_once_with(
+        ["/usr/bin/systemctl", "restart", "keyd.service"],
+        "keyd restart",
+    )
+
+
+def test_privileged_remove_of_missing_config_skips_restart(
+    privileged_helper: ModuleType,
+    tmp_path: Path,
+):
+    """Removing a config that is not installed is a successful no-op."""
+    privileged_helper.CONFIG_DIRECTORY = str(tmp_path)
+    privileged_helper._check_system_paths = MagicMock()
+    privileged_helper._run_checked = MagicMock()
+
+    privileged_helper.remove("keyboard.conf")
+
+    privileged_helper._run_checked.assert_not_called()
+
+
+def test_privileged_remove_restores_config_when_restart_fails(
+    privileged_helper: ModuleType,
+    tmp_path: Path,
+):
+    """A failed keyd restart puts the removed config back."""
+    target = tmp_path / "keyboard.conf"
+    target.write_bytes(b"installed")
+    privileged_helper.CONFIG_DIRECTORY = str(tmp_path)
+    privileged_helper._check_system_paths = MagicMock()
+    privileged_helper._run_checked = MagicMock(
+        side_effect=privileged_helper.ApplyError("restart failed")
+    )
+
+    with (
+        patch.object(privileged_helper.subprocess, "run") as run,
+        pytest.raises(privileged_helper.ApplyError, match="restart failed"),
+    ):
+        privileged_helper.remove("keyboard.conf")
+
+    assert [path.name for path in tmp_path.iterdir()] == ["keyboard.conf"]
+    assert target.read_bytes() == b"installed"
+    assert run.call_args.args[0] == [
+        "/usr/bin/systemctl",
+        "restart",
+        "keyd.service",
+    ]
+
+
+@pytest.mark.parametrize(
+    "request_payload",
+    [
+        {"operation": "remove", "name": "keyboard.conf", "old_name": None},
+        {"operation": "remove"},
+        {"operation": "remove", "name": "../evil.conf"},
+        {"operation": "remove", "name": 1},
+    ],
+)
+def test_privileged_remove_request_is_validated(
+    privileged_helper: ModuleType,
+    request_payload: dict[str, object],
+):
+    """The remove operation accepts only one safe config name."""
+    privileged_helper.remove = MagicMock()
+    privileged_helper._transaction_lock = MagicMock()
+
+    with pytest.raises(privileged_helper.ApplyError):
+        privileged_helper._remove_request(request_payload)
+
+    privileged_helper.remove.assert_not_called()
+
+
+def test_client_remove_config_sends_remove_request():
+    """Removal reuses the session with a name-only request."""
+    process = _fake_session_process('{"ready":true}\n', '{"ok":true}\n')
+    session = system_helper._SystemHelperSession()
+    with (
+        patch("keyd.system_helper.helper_installation_issue", return_value=None),
+        patch("keyd.system_helper.os.geteuid", return_value=0),
+        patch("keyd.system_helper.subprocess.Popen", return_value=process),
+        patch.object(system_helper, "_SESSION", session),
+    ):
+        system_helper.remove_config("keyboard.conf")
+        session.close()
+
+    request = json.loads(process.stdin.write.call_args_list[0].args[0])
+    assert request == {"operation": "remove", "name": "keyboard.conf"}
+
+
+def test_client_remove_config_rejects_unsafe_name():
+    """Unsafe names never reach the privileged helper."""
+    session = MagicMock()
+    with (
+        patch.object(system_helper, "_SESSION", session),
+        pytest.raises(system_helper.SystemHelperError, match="Unsafe"),
+    ):
+        system_helper.remove_config("../evil.conf")
+
+    session.remove.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "The helper request has an unsupported operation.",
+        "The previous config name must have the same base name.",
+    ],
+)
+def test_client_explains_outdated_installed_helper(error: str):
+    """Replies from an older helper tell the user how to update it."""
+    process = _fake_session_process(
+        '{"ready":true}\n',
+        json.dumps({"ok": False, "error": error}) + "\n",
+    )
+    session = system_helper._SystemHelperSession()
+    with (
+        patch("keyd.system_helper.helper_installation_issue", return_value=None),
+        patch("keyd.system_helper.os.geteuid", return_value=0),
+        patch("keyd.system_helper.subprocess.Popen", return_value=process),
+        patch.object(system_helper, "_SESSION", session),
+        pytest.raises(
+            system_helper.SystemHelperError,
+            match=r"outdated.*sudo \./scripts/install-system-helper\.sh",
+        ),
+    ):
+        system_helper.apply_config("[ids]\n*\n", "laptop.conf", "keyboard.conf")
+    session.close()
 
 
 def test_privileged_session_validates_each_request(

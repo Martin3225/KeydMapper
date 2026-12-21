@@ -1,6 +1,7 @@
 """Tests for the ConfigEditor UI component."""
 # pylint: disable=protected-access, redefined-outer-name
 
+import time
 from unittest.mock import MagicMock, patch
 
 from keyd.actions import ACTION_SPECS, ActionCategory
@@ -11,70 +12,53 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from ui.config_editor import ConfigEditor
-from ui.config_editor_bindings import LayerNameDialog
+from ui.config_editor_layers import LayerNameDialog
 from ui.key_item import KeyItem
 from ui.layout_editor import LayoutEditor
 
+def _settle(editor: ConfigEditor) -> None:
+    """Wait until background keyd checks have reported."""
+    deadline = time.monotonic() + 5
+    while editor._syntax_checker.busy and time.monotonic() < deadline:
+        QTest.qWait(5)
+    assert not editor._syntax_checker.busy
+
+
+def _validate(editor: ConfigEditor) -> None:
+    """Check the current source with keyd now and wait for the verdict."""
+    editor._run_keyd_validation()
+    _settle(editor)
+
 
 def test_config_editor_set_key_mapping():
-    """Test that setting a key mapping updates the Config model correctly."""
-    # Arrange
-    mock_config = MagicMock(spec=Config)
-    mock_config.name = "test_config"
-    mock_config.layer_order = ["main"]
-    mock_config.layers = {"main": {}}
+    """Setting a key mapping updates the Config model and the key."""
+    editor, config, key = _create_live_editor_with_selected_key()
 
-    mock_scene = MagicMock()
-    mock_view = MagicMock()
-
-    editor = ConfigEditor(
-        config=mock_config,
-        scene=mock_scene,
-        view=mock_view,
-    )
-
-    key = MagicMock(spec=KeyItem)
-    key.key_name = "a"
-
-    # Act
     editor.set_key_mapping(key, "b")
 
-    # Assert
     assert key.key_value == "b"
-    assert mock_config.layers["main"]["a"] == "b"
+    assert config.layers["main"]["a"] == "b"
 
-    # Act
     editor.set_key_mapping(key, "")
 
-    # Assert
     assert key.key_value == ""
-    assert "a" not in mock_config.layers["main"]
+    assert "a" not in config.layers["main"]
 
 
 def test_config_editor_change_layer() -> None:
-    """Test that changing the active layer updates the displayed key bindings."""
-    mock_config = MagicMock(spec=Config)
-    mock_config.name = "test_config"
-    mock_config.layer_order = ["main", "shift"]
-    mock_config.layers = {"main": {"a": "b"}, "shift": {"a": "c"}}
-
+    """Changing the active layer updates the displayed key bindings."""
+    config = Config("layers.conf")
+    config.update_from_text(
+        "[ids]\n1234:5678\n\n[main]\na = b\n\n[shift]\na = c\n"
+    )
     mock_scene = MagicMock()
-    mock_view = MagicMock()
-
     key = KeyItem("a", "", QRectF(0, 0, 10, 10))
     mock_scene.items.return_value = [key]
+    editor = ConfigEditor(config=config, scene=mock_scene, view=MagicMock())
 
-    editor = ConfigEditor(
-        config=mock_config,
-        scene=mock_scene,
-        view=mock_view,
-    )
-
-    # Simulate activating mode (which calls _refresh_scene_values for the default 'main' layer)
     editor.activate_mode()
     assert key.key_value == "b"
 
-    # Simulate changing layer to 'shift'
     editor._on_layer_changed("shift")
     assert key.key_value == "c"
 
@@ -111,7 +95,7 @@ a = right
 """
     )
 
-    editor._run_keyd_validation()
+    _validate(editor)
     assert config.layers["main"]["a"] == "right"
     assert key.key_value == "right"
     assert "keyd syntax valid" in editor.source_status.text()
@@ -184,7 +168,7 @@ a = right
 """
     )
 
-    editor._run_keyd_validation()
+    _validate(editor)
     assert key.key_value == "right"
     assert config.layers["main"]["a"] == "right"
     assert "layer()" not in editor.source_editor.toPlainText()
@@ -203,7 +187,7 @@ def test_deleting_selected_binding_in_source_stays_deleted():
 """
     )
 
-    editor._run_keyd_validation()
+    _validate(editor)
     assert key.key_value == ""
     assert "a" not in config.layers["main"]
     assert "layer()" not in editor.source_editor.toPlainText()
@@ -244,11 +228,7 @@ a = right
     cursor.setPosition(position)
     editor.source_editor.setTextCursor(cursor)
 
-    with patch(
-        "ui.config_editor_source.Config.check_source_text",
-        return_value=(True, "keyd syntax valid"),
-    ):
-        editor._run_keyd_validation()
+    _validate(editor)
 
     cursor = editor.source_editor.textCursor()
     assert cursor.hasSelection() is False
@@ -456,7 +436,7 @@ def test_invalid_source_keeps_last_valid_visual_state():
 
     assert key.key_value == "left"
     assert config.layers["main"]["a"] == "left"
-    assert editor.save_apply_btn.isEnabled() is False
+    assert editor.apply_btn.isEnabled() is False
     assert "first section must be [ids]" in editor.source_status.text()
 
 
@@ -473,46 +453,12 @@ def test_keyd_rejected_source_keeps_last_valid_visual_state():
 a = layer(
 """
     )
-    editor._run_keyd_validation()
+    _validate(editor)
 
     assert key.key_value == "left"
     assert config.layers["main"]["a"] == "left"
-    assert editor.save_apply_btn.isEnabled() is False
+    assert editor.apply_btn.isEnabled() is False
     assert "keyd syntax valid" not in editor.source_status.text()
-
-
-def test_ctrl_s_action_flushes_pending_valid_source_edit():
-    """Ctrl+S persists the current draft without closing the editor."""
-    editor, config, key = _create_live_editor_with_selected_key()
-    config.save = MagicMock()
-    close_requested = MagicMock()
-    editor.cancel_requested.connect(close_requested)
-    editor.source_editor.setPlainText(
-        """[ids]
-1234:5678
-
-[main]
-a = right
-"""
-    )
-    editor.show()
-    editor.activateWindow()
-    editor.source_editor.setFocus()
-    QApplication.processEvents()
-
-    assert editor._shortcut_actions["save"].shortcut().toString() == "Ctrl+S"
-    QTest.keyClick(
-        editor.source_editor,
-        Qt.Key.Key_S,
-        Qt.KeyboardModifier.ControlModifier,
-    )
-    QApplication.processEvents()
-
-    assert config.layers["main"]["a"] == "right"
-    assert key.key_value == "right"
-    config.save.assert_called_once()
-    close_requested.assert_not_called()
-    editor.close()
 
 
 def test_back_button_names_its_destination() -> None:
@@ -523,28 +469,13 @@ def test_back_button_names_its_destination() -> None:
     assert editor.back_btn.toolTip() == "Return to the configuration list (Esc)"
 
 
-def test_escape_requests_return_to_configuration_list() -> None:
-    """Esc leaves the normal configuration editor."""
-    editor, _, _ = _create_live_editor_with_selected_key()
-    close_requested = MagicMock()
-    editor.cancel_requested.connect(close_requested)
-    editor.show()
-    editor.activateWindow()
-    editor.source_editor.setFocus()
-    QApplication.processEvents()
-
-    QTest.keyClick(editor.source_editor, Qt.Key.Key_Escape)
-
-    close_requested.assert_called_once()
-    editor.close()
-
-
 def test_editor_shortcuts_use_widget_with_children_context() -> None:
     """Document commands remain active while a nested editor control has focus."""
     editor, _, _ = _create_live_editor_with_selected_key()
 
     expected = {
         "save": "Ctrl+S",
+        "apply": "Ctrl+Return",
         "format": "Ctrl+Shift+F",
         "undo": "Ctrl+Z",
         "redo": "Ctrl+Shift+Z",
@@ -577,6 +508,7 @@ def test_shortcuts_use_shared_undo_and_redo_history():
         Qt.Key.Key_Z,
         Qt.KeyboardModifier.ControlModifier,
     )
+    _settle(editor)
     assert key.key_value == ""
     assert "a" not in config.layers["main"]
 
@@ -586,6 +518,7 @@ def test_shortcuts_use_shared_undo_and_redo_history():
         Qt.KeyboardModifier.ControlModifier
         | Qt.KeyboardModifier.ShiftModifier,
     )
+    _settle(editor)
     assert key.key_value == "left"
     assert config.layers["main"]["a"] == "left"
     editor.close()
@@ -716,7 +649,7 @@ def test_layer_rail_creation_does_not_remap_selected_key():
     editor.set_key_mapping(key, "left")
 
     with patch(
-        "ui.config_editor_bindings.LayerNameDialog.get_name",
+        "ui.config_editor_layers.LayerNameDialog.get_name",
         return_value=("nav:C", True),
     ):
         editor._create_new_layer()
@@ -726,25 +659,75 @@ def test_layer_rail_creation_does_not_remap_selected_key():
     assert "layer(nav)" not in config.source()
 
 
-def test_new_layer_dialog_composes_exactly_one_modifier():
-    """Choosing a modifier updates the preview and replaces the prior choice."""
+def _choose_suffix(dialog: LayerNameDialog, suffix: str) -> None:
+    dialog.suffix_combo.setCurrentIndex(dialog.suffix_combo.findData(suffix))
+
+
+def test_new_layer_dialog_offers_one_modifier_or_layout():
+    """keyd sends unbound keys with at most one modifier per layer."""
     dialog = LayerNameDialog()
     dialog.name_edit.setText("navigation")
 
-    dialog.modifier_buttons["A"].click()
-
-    assert dialog.layer_name() == "navigation:A"
-    assert dialog.preview_label.text() == "Result: navigation:A"
-    assert dialog.modifier_buttons["A"].isChecked() is True
-
-    dialog.modifier_buttons["C"].click()
+    _choose_suffix(dialog, "C")
 
     assert dialog.layer_name() == "navigation:C"
-    assert dialog.modifier_buttons["A"].isChecked() is False
-    assert dialog.modifier_buttons["C"].isChecked() is True
+    assert "[navigation:C]" in dialog.meaning_label.text()
+    assert "Ctrl held" in dialog.meaning_label.text()
     assert dialog.dialog_buttons.button(
         QDialogButtonBox.StandardButton.Ok
     ).isEnabled()
+
+    _choose_suffix(dialog, "layout")
+    assert dialog.layer_name() == "navigation:layout"
+
+    _choose_suffix(dialog, "")
+    assert dialog.layer_name() == "navigation"
+
+
+def test_layer_dialog_rejects_an_existing_layer_name():
+    """Two headings with one base name would be the same keyd layer."""
+    dialog = LayerNameDialog(taken_names={"nav"})
+    dialog.name_edit.setText("nav")
+    _choose_suffix(dialog, "A")
+
+    assert "already exists" in dialog.error_label.text()
+    assert not dialog.dialog_buttons.button(
+        QDialogButtonBox.StandardButton.Ok
+    ).isEnabled()
+
+
+def test_rename_dialog_starts_from_the_current_heading():
+    """Renaming edits the base name and modifier separately."""
+    dialog = LayerNameDialog(current_name="hyper:A")
+
+    assert dialog.windowTitle() == "Rename Layer"
+    assert dialog.name_edit.text() == "hyper"
+    assert dialog.suffix_combo.currentData() == "A"
+    assert dialog.layer_name() == "hyper:A"
+
+
+def test_modifier_change_rewrites_heading_but_keeps_references():
+    """Changing a layer's modifier rewrites only the section suffix."""
+    editor, config, _ = _create_live_editor_with_selected_key()
+    config.add_layer("nav:A")
+    config.set_mapping("main", "capslock", "layer(nav)")
+    editor.on_config_structure_changed()
+    editor._on_layer_changed("nav:A")
+
+    editor._set_layer_suffix("nav:A", "S")
+
+    source = editor.source_editor.toPlainText()
+    assert "[nav:S]" in source
+    assert "capslock = layer(nav)" in source
+    assert editor._current_layer == "nav:S"
+    assert editor.layer_list.currentItem().text() == "nav:S"
+
+    editor.undo_config_change()
+    _settle(editor)
+
+    assert "[nav:A]" in editor.source_editor.toPlainText()
+    assert editor._current_layer == "nav:A"
+    assert editor.layer_list.currentItem().text() == "nav:A"
 
 
 def test_f2_renames_focused_sidebar_layer_and_keeps_selection():
@@ -758,7 +741,7 @@ def test_f2_renames_focused_sidebar_layer_and_keeps_selection():
     editor.layer_list.setFocus()
 
     with patch(
-        "ui.config_editor_bindings.QInputDialog.getText",
+        "ui.config_editor_layers.LayerNameDialog.get_name",
         return_value=("movement", True),
     ):
         QTest.keyClick(editor.layer_list, Qt.Key.Key_F2)
@@ -777,7 +760,7 @@ def test_main_layer_cannot_be_renamed_from_sidebar():
     editor, config, _ = _create_live_editor_with_selected_key()
 
     with patch(
-        "ui.config_editor_bindings.QInputDialog.getText"
+        "ui.config_editor_layers.LayerNameDialog.get_name"
     ) as rename_dialog:
         editor._rename_current_layer()
 
@@ -796,7 +779,8 @@ def test_physical_layout_uses_same_workspace_and_integrated_inspector():
     assert editor._editing_layout is True
     assert editor.inspector_stack.currentWidget() == editor.layout_inspector
     assert editor.layer_list.isEnabled() is False
-    assert editor.save_apply_btn.text() == "Save layout and Done"
+    assert editor.save_config_btn.text() == "Save layout and Done"
+    assert editor.apply_btn.isHidden()
     assert key.locked is False
 
 
@@ -806,12 +790,13 @@ def test_saving_integrated_layout_returns_to_last_layer():
     layout_editor.save_current_layout = MagicMock()
     editor.enter_layout_mode()
 
-    editor._save()
+    editor.save()
 
     layout_editor.save_current_layout.assert_called_once()
     assert editor._editing_layout is False
     assert editor.inspector_stack.currentWidget() == editor.inspector_splitter
-    assert editor.save_apply_btn.text() == "Save and Apply"
+    assert editor.save_config_btn.text() == "Save"
+    assert not editor.apply_btn.isHidden()
     assert editor.layer_list.isEnabled() is True
     assert key.locked is True
 

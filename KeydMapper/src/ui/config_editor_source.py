@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from ui.config_source_editor import KeydSourceEditor
+from ui.keyd_check import KeydSyntaxChecker
+from ui.theme import Tone, heading, set_tone
 
 # This feature mixin is composed into ConfigEditor and therefore uses widgets
 # and callbacks created by the other editor feature mixins.
@@ -22,11 +24,11 @@ class ConfigSourceMixin:
 
     def _setup_source_state(self) -> None:
         """Create state and debounce timers before source widgets are built."""
-        self._has_live_source = isinstance(
-            getattr(self.config, "source_text", None), str
-        )
         self._pending_source_text: str | None = None
-        self._saved_source = ""
+        # The editor text of the saved library file; None until first saved.
+        self._saved_source: str | None = None
+        # Whether keyd accepted the current text (or cannot check it).
+        self._syntax_ok = False
         self._source_model_refresh = False
         self._setup_history_state()
 
@@ -34,6 +36,8 @@ class ConfigSourceMixin:
         self._validation_timer.setSingleShot(True)
         self._validation_timer.setInterval(300)
         self._validation_timer.timeout.connect(self._run_keyd_validation)
+        self._syntax_checker = KeydSyntaxChecker(self)
+        self._syntax_checker.finished.connect(self._on_keyd_check_finished)
 
     def _build_source_panel(self) -> None:
         """Build the generated-config half of the right inspector."""
@@ -44,9 +48,7 @@ class ConfigSourceMixin:
         self.source_header_widget = QWidget()
         source_header = QHBoxLayout(self.source_header_widget)
         source_header.setContentsMargins(0, 0, 0, 0)
-        source_title = QLabel("GENERATED CONFIG")
-        source_title.setStyleSheet("font-weight: bold;")
-        source_header.addWidget(source_title)
+        source_header.addWidget(heading("GENERATED CONFIG"))
         source_header.addStretch()
 
         self.expand_source_btn = QToolButton()
@@ -71,10 +73,8 @@ class ConfigSourceMixin:
         self.source_editor.format_requested.connect(self._format_source_editor)
         self.source_editor.undo_requested.connect(self._undo_shortcut)
         self.source_editor.redo_requested.connect(self._redo_shortcut)
-        if self._has_live_source:
-            self.source_editor.setPlainText(self.config.source())
-            self.source_editor.set_completion_layers(self.config.layer_order)
-            self._update_source_status()
+        self.source_editor.setPlainText(self.config.source())
+        self.source_editor.set_completion_layers(self.config.layer_order)
         self.source_editor.textChanged.connect(self._on_source_text_changed)
         source_layout.addWidget(self.source_editor, stretch=1)
         source_layout.addWidget(self.source_status)
@@ -94,15 +94,12 @@ class ConfigSourceMixin:
         )
         self._set_source_preview_visible(preview_visible, persist=False)
 
-        if self._has_live_source:
-            initial_source = self.source_editor.toPlainText()
+        initial_source = self.source_editor.toPlainText()
+        if self.config.saved_text is not None:
             self._saved_source = initial_source
-        else:
-            initial_source = None
         self._initialize_history(initial_source)
+        self._update_source_status(validate_now=True)
         self._update_overall_status()
-        if self._has_live_source:
-            self._run_keyd_validation()
 
     def _format_source_editor(self) -> None:
         """Apply conservative structural formatting and preserve text selection."""
@@ -222,9 +219,6 @@ class ConfigSourceMixin:
 
     def _sync_source_editor(self, focus_key: str | None = None) -> None:
         """Show visual-model changes in source without moving the user's cursor."""
-        if not self._has_live_source:
-            return
-
         text = self.config.source()
         if self.source_editor.toPlainText() == text:
             self._update_source_status()
@@ -249,7 +243,7 @@ class ConfigSourceMixin:
 
     def _on_source_text_changed(self) -> None:
         """Queue source edits for debounced keyd validation and visual sync."""
-        if not self._has_live_source or self._history_guard:
+        if self._history_guard:
             return
 
         text = self.source_editor.toPlainText()
@@ -260,16 +254,11 @@ class ConfigSourceMixin:
 
     def _apply_source_to_visual_model(self, text: str) -> None:
         """Apply a keyd-validated manual source edit to visual controls."""
-        current_layer = self._current_layer
         self.config.update_from_text(text)
-        if current_layer not in self.config.layers:
-            current_layer = "main"
-
-        self._refresh_layer_widgets(current_layer)
+        self._refresh_layer_widgets(self._current_layer)
         self.source_editor.set_completion_layers(self.config.layer_order)
-        self.set_value_action.on_layer_changed(current_layer)
-        self.keyd_action.on_layer_changed(current_layer)
-        self.delete_layer_btn.setEnabled(current_layer != "main")
+        self.set_value_action.on_layer_changed(self._current_layer)
+        self.keyd_action.on_layer_changed(self._current_layer)
         self._refresh_scene_values()
         self._source_model_refresh = True
         try:
@@ -277,60 +266,54 @@ class ConfigSourceMixin:
         finally:
             self._source_model_refresh = False
 
-    def _update_source_status(self) -> None:
-        """Display syntax state; save/apply state belongs in the toolbar."""
+    def _update_source_status(self, *, validate_now: bool = False) -> None:
+        """Show quick diagnostics, then let keyd check the text in background.
+
+        ``validate_now`` skips the typing debounce, e.g. after undo.
+        """
+        self._syntax_ok = False
         diagnostics = Config.diagnostics(self.source_editor.toPlainText())
+        self._validation_timer.stop()
         if diagnostics:
-            self._validation_timer.stop()
             self.source_status.setText(f"⚠ {diagnostics[0]}")
-            self.source_status.setStyleSheet("color: #e5a50a;")
-            self.save_apply_btn.setEnabled(False)
+            set_tone(self.source_status, Tone.WARNING)
         else:
             self.source_status.setText("Checking keyd syntax…")
-            self.source_status.setStyleSheet("")
-            self.save_apply_btn.setEnabled(False)
-            self._validation_timer.start()
+            set_tone(self.source_status, Tone.MUTED)
+            if validate_now:
+                self._run_keyd_validation()
+            else:
+                self._validation_timer.start()
+        self.apply_btn.setEnabled(self._can_apply())
 
     def _run_keyd_validation(self) -> None:
-        """Run keyd's real parser after the user pauses typing."""
+        """Start keyd's real parser on the current text."""
         text = self.source_editor.toPlainText()
-        diagnostics = Config.diagnostics(text)
-        if diagnostics:
-            self._update_source_status()
-            return
+        if not Config.diagnostics(text):
+            self._syntax_checker.check(text)
 
-        valid, message = Config.check_source_text(text)
+    def _on_keyd_check_finished(
+        self, text: str, valid: bool | None, message: str
+    ) -> None:
+        """Show keyd's verdict and sync a valid source edit to visual controls."""
+        if text != self.source_editor.toPlainText():
+            # The text changed meanwhile; its own check is already scheduled.
+            return
+        self._syntax_ok = valid is not False
         if valid is True:
             self.source_status.setText("✓ keyd syntax valid")
-            self.source_status.setStyleSheet("color: #57c75f;")
-            self.save_apply_btn.setEnabled(True)
+            set_tone(self.source_status, Tone.POSITIVE)
         elif valid is False:
             self.source_status.setText(f"⚠ {message}")
-            self.source_status.setStyleSheet("color: #e5a50a;")
-            self.save_apply_btn.setEnabled(False)
+            set_tone(self.source_status, Tone.WARNING)
         else:
             self.source_status.setText(message)
-            self.source_status.setStyleSheet("")
-            self.save_apply_btn.setEnabled(True)
+            set_tone(self.source_status, Tone.MUTED)
 
-        if (
-            valid is not False
-            and self._pending_source_text is not None
-            and self._pending_source_text == text
-        ):
+        if self._syntax_ok and self._pending_source_text == text:
             self._apply_source_to_visual_model(text)
             self._pending_source_text = None
-
-    def _update_overall_status(self) -> None:
-        """Show document save state in the top command bar."""
-        if not self._has_live_source:
-            self.overall_status.clear()
-            return
-        modified = self.source_editor.toPlainText() != self._saved_source
-        self.overall_status.setText("Unsaved changes" if modified else "Saved")
-        self.overall_status.setStyleSheet(
-            "color: #e5a50a;" if modified else "color: #57c75f;"
-        )
+        self.apply_btn.setEnabled(self._can_apply())
 
     def _focus_source_location(
         self, layer: str, key: str | None = None

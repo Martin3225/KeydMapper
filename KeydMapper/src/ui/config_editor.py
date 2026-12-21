@@ -3,13 +3,15 @@
 from typing import TYPE_CHECKING
 
 from keyd.actions import parse_action
-from keyd.config import Config, ConfigSaveError
+from keyd.config import Config
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QGraphicsScene, QMessageBox
+from PySide6.QtWidgets import QGraphicsScene
 from ui.base_editor import BaseEditor
 from ui.config_editor_bindings import LITERAL_BINDING, ConfigBindingsMixin
+from ui.config_editor_file import ConfigFileMixin
 from ui.config_editor_history import ConfigHistoryMixin
+from ui.config_editor_layers import ConfigLayersMixin
 from ui.config_editor_layout import PhysicalLayoutMixin
 from ui.config_editor_source import ConfigSourceMixin
 from ui.context import EditorContext
@@ -25,15 +27,14 @@ if TYPE_CHECKING:
 # pylint: disable=too-many-ancestors
 class ConfigEditor(
     PhysicalLayoutMixin,
+    ConfigFileMixin,
     ConfigHistoryMixin,
     ConfigSourceMixin,
+    ConfigLayersMixin,
     ConfigBindingsMixin,
     BaseEditor,
 ):
-    """Coordinate the binding, source and physical-layout editor features."""
-
-    _pending_source_text: str | None
-    _saved_source: str
+    """Coordinate the layer, binding, source and physical-layout features."""
 
     def __init__(
         self,
@@ -49,9 +50,9 @@ class ConfigEditor(
         self._current_layer = "main"
 
         self._setup_source_state()
-        self.save_requested.connect(self._save)
 
         self._build_config_toolbar()
+        self._build_disk_change_bar()
         self._build_layer_panel()
         self._build_inspector_shell()
         self._build_binding_panel()
@@ -87,16 +88,17 @@ class ConfigEditor(
     def _setup_keyboard_shortcuts(self) -> None:
         """Register document commands for this editor and all of its children."""
         callbacks = {
-            "save": ("Ctrl+S", self._save),
-            "format": ("Ctrl+Shift+F", self._format_source_editor),
-            "undo": ("Ctrl+Z", self._undo_shortcut),
-            "redo": ("Ctrl+Shift+Z", self._redo_shortcut),
-            "back": ("Esc", self._handle_back),
+            "save": (("Ctrl+S",), self.save),
+            "apply": (("Ctrl+Return", "Ctrl+Enter"), self.apply),
+            "format": (("Ctrl+Shift+F",), self._format_source_editor),
+            "undo": (("Ctrl+Z",), self._undo_shortcut),
+            "redo": (("Ctrl+Shift+Z",), self._redo_shortcut),
+            "back": (("Esc",), self._handle_back),
         }
         self._shortcut_actions: dict[str, QAction] = {}
-        for name, (shortcut, callback) in callbacks.items():
+        for name, (shortcuts, callback) in callbacks.items():
             action = QAction(name.replace("_", " ").title(), self)
-            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcuts([QKeySequence(shortcut) for shortcut in shortcuts])
             action.setShortcutContext(
                 Qt.ShortcutContext.WidgetWithChildrenShortcut
             )
@@ -109,7 +111,10 @@ class ConfigEditor(
         self.redo_btn.setToolTip(
             "Redo the last configuration change (Ctrl+Shift+Z)"
         )
-        self.save_apply_btn.setToolTip("Save and apply (Ctrl+S)")
+        self.save_config_btn.setToolTip("Save to your library (Ctrl+S)")
+        self.apply_btn.setToolTip(
+            "Save, install in /etc/keyd and restart keyd (Ctrl+Enter)"
+        )
 
     def _undo_shortcut(self) -> None:
         """Undo configuration history unless geometry editing owns the canvas."""
@@ -132,46 +137,9 @@ class ConfigEditor(
             self._action_selector.blockSignals(False)
         self._action_stack.setCurrentIndex(1 if parsed else 0)
 
-    def _save(self) -> None:
-        """Save the active physical layout or validated keyd configuration."""
-        if self._editing_layout:
-            if self._layout_editor is not None:
-                self._layout_editor.save_current_layout()
-            self._leave_layout_mode()
-            return
-
-        source = self.source_editor.toPlainText()
-        diagnostics = Config.diagnostics(source)
-        if diagnostics:
-            QMessageBox.warning(
-                self,
-                "Invalid configuration",
-                f"Cannot save: {diagnostics[0]}",
-            )
-            return
-
-        valid, message = Config.check_source_text(source)
-        if valid is False:
-            QMessageBox.warning(
-                self,
-                "Invalid configuration",
-                f"Cannot save: {message}",
-            )
-            return
-        if self._pending_source_text == source:
-            self._apply_source_to_visual_model(source)
-            self._pending_source_text = None
-
-        try:
-            self.config.save()
-            self._sync_source_editor()
-            self._saved_source = self.source_editor.toPlainText()
-            self._update_overall_status()
-        except ConfigSaveError as error:
-            QMessageBox.critical(self, "Error", str(error))
-
     def shutdown(self) -> None:
         """Stop editor-owned capture and detach the shared scene safely."""
+        self._syntax_checker.cancel()
         self.set_value_action.shutdown()
         self.keyd_action.shutdown()
         super().shutdown()

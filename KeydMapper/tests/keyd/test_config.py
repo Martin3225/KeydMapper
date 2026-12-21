@@ -1,9 +1,9 @@
 """Tests for the configuration file management in KeydMapper."""
 
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import mock_open, patch
 
 import pytest
-from keyd.config import Config, ConfigSaveError
+from keyd.config import Config, ConfigSaveError, interpret_keyd_check
 from keyd.system_helper import SystemHelperError
 
 
@@ -70,110 +70,96 @@ j = down
         assert config.layer_order == ["main", "control"]
 
 
-def test_config_saves_correctly():
-    """
-    This test checks if calling .save() correctly writes to a file
-    and delegates the privileged transaction to the installed helper.
-    """
+SOURCE = "[ids]\n1234:5678\n\n[main]\na = b\n"
+
+
+def test_write_saves_the_library_file_only(config_dirs):
+    """Saving never touches /etc/keyd; the config is then not applied."""
+    local, _ = config_dirs
+    config = Config("draft.conf", "1234:5678")
+
+    with patch("keyd.config.apply_config") as apply:
+        config.write(SOURCE)
+
+    assert (local / "draft.conf").read_text() == SOURCE
+    assert config.saved_text == SOURCE
+    assert config.is_applied is False
+    apply.assert_not_called()
+
+
+def test_apply_installs_saved_text_and_drops_the_other_suffix(config_dirs):
+    """keyd must never see an enabled and a disabled copy of one config."""
+    local, system = config_dirs
+    (local / "kb.conf").write_text(SOURCE)
+    (system / "kb.disabled").write_text("old")
+    config = Config("kb.conf")
+
+    with patch("keyd.config.apply_config") as apply:
+        config.apply()
+
+    apply.assert_called_once_with(SOURCE, "kb.conf", "kb.disabled")
+    assert config.is_applied is True
+
+
+def test_apply_requires_a_saved_file(config_dirs):
+    """Only what is saved in the library can be installed."""
+    del config_dirs
+    config = Config("unsaved.conf", "1234:5678")
 
     with (
-        patch("os.path.exists", return_value=False),
-        patch("keyd.config.get_device_id_from_config", return_value="1234:5678"),
+        patch("keyd.config.apply_config") as apply,
+        pytest.raises(ConfigSaveError),
     ):
-        config = Config("save_test.conf")
+        config.apply()
 
-    config.layers["main"]["a"] = "b"
-
-    m = mock_open()
-    with (
-        patch("builtins.open", m),
-        patch("os.makedirs"),
-        patch("keyd.config.apply_config") as mock_apply,
-    ):
-        # Act
-        config.save()
-
-        # Assert
-        m.assert_called()
-
-        # combine all calls into string
-        handle = m()
-        written_text = "".join(call.args[0] for call in handle.write.call_args_list)
-
-        # Check the ID and shortcut
-        assert "[ids]" in written_text.splitlines()[0]  # IDs should be at the top
-        assert "[ids]\n1234:5678" in written_text
-        assert "[main]\na = b" in written_text
-
-        mock_apply.assert_called_once()
-        assert mock_apply.call_args.args[1:] == ("save_test.conf", None)
+    apply.assert_not_called()
 
 
-def test_config_save_invalid_config():
-    """Test that saving an invalid config raises ConfigSaveError."""
-    with (
-        patch("os.path.exists", return_value=False),
-        patch("keyd.config.get_device_id_from_config", return_value="1234:5678"),
-    ):
-        config = Config("invalid_save_test.conf")
-
-    m = mock_open()
-    with (
-        patch("builtins.open", m),
-        patch("os.makedirs"),
-        patch("keyd.config.Config.check", return_value="Error on line 1"),
-        patch("subprocess.Popen") as mock_popen,
-    ):
-        with pytest.raises(ConfigSaveError) as excinfo:
-            config.save()
-
-        assert "Error on line 1" in str(excinfo.value)
-
-        m.assert_called()
-        mock_popen.assert_not_called()
-
-
-def test_config_set_enable_invalid_config():
-    """Test that enabling an invalid config raises ConfigSaveError."""
-    with (
-        patch("os.path.exists", return_value=False),
-        patch("keyd.config.get_device_id_from_config", return_value="1234:5678"),
-    ):
-        config = Config("invalid_enable_test.disabled")
-
-    with (
-        patch("keyd.config.Config.check", return_value="Error on line 1"),
-        patch("builtins.open", mock_open()),
-        patch("os.makedirs")
-    ):
-        with pytest.raises(ConfigSaveError) as excinfo:
-            config.set_config_enable(True)
-
-        assert "Error on line 1" in str(excinfo.value)
-
-
-def test_config_save_wraps_system_helper_error():
+def test_apply_wraps_system_helper_error(config_dirs):
     """A privileged helper failure is exposed as a ConfigSaveError."""
-    with (
-        patch("os.path.exists", return_value=False),
-        patch("keyd.config.get_device_id_from_config", return_value="1234:5678"),
-    ):
-        config = Config("pkexec_missing.conf")
+    local, _ = config_dirs
+    (local / "kb.conf").write_text(SOURCE)
+    config = Config("kb.conf")
 
-    m = mock_open()
     with (
-        patch("builtins.open", m),
-        patch("os.makedirs"),
-        patch("keyd.config.Config.check", return_value=None),
         patch(
             "keyd.config.apply_config",
             side_effect=SystemHelperError("pkexec was not found"),
         ),
+        pytest.raises(ConfigSaveError, match="pkexec was not found"),
     ):
-        with pytest.raises(ConfigSaveError) as excinfo:
-            config.save()
+        config.apply()
 
-        assert "pkexec was not found" in str(excinfo.value)
+    assert config.is_applied is False
+
+
+def test_rename_moves_the_installed_copy_without_applying_edits(config_dirs):
+    """Disabling a config must not install its unapplied library changes."""
+    local, system = config_dirs
+    (local / "kb.conf").write_text(SOURCE + "c = d\n")
+    (system / "kb.conf").write_text(SOURCE)
+    config = Config("kb.conf")
+
+    with patch("keyd.library.apply_config") as apply:
+        config.rename("kb.disabled")
+
+    apply.assert_called_once_with(SOURCE, "kb.disabled", "kb.conf")
+    assert config.name == "kb.disabled"
+    assert (local / "kb.disabled").read_text() == SOURCE + "c = d\n"
+    assert not (local / "kb.conf").exists()
+
+
+def test_rename_of_an_unsaved_config_only_changes_its_name(config_dirs):
+    """A config that is not on disk yet has nothing to move."""
+    local, _ = config_dirs
+    config = Config("new.conf", "1234:5678")
+
+    with patch("keyd.library.apply_config") as apply:
+        config.rename("new.disabled")
+
+    apply.assert_not_called()
+    assert config.name == "new.disabled"
+    assert config.path == str(local / "new.disabled")
 
 
 def test_visual_mapping_change_preserves_comments_and_directives():
@@ -419,39 +405,40 @@ h = left
     assert "# Explain why nav existed" in rendered
 
 
-def test_check_source_text_reports_keyd_success():
-    """Live validation uses keyd's parser rather than only the UI parser."""
-    result = MagicMock(
-        returncode=0,
-        stdout="Parsing /tmp/config.conf\n\nNo errors found.\n",
-        stderr="",
-    )
-    with patch("subprocess.run", return_value=result) as run:
-        valid, message = Config.check_source_text("[ids]\n*\n")
-
-    assert valid is True
-    assert message == "keyd syntax valid"
-    assert run.call_args.args[0][:2] == ["keyd", "check"]
-
-
-def test_check_source_text_returns_keyd_error():
-    """The generated-config panel receives a concise parser error."""
-    result = MagicMock(
-        returncode=1,
-        stdout="Parsing /tmp/config.conf\n",
-        stderr="ERROR: line 4: invalid action\n",
-    )
-    with patch("subprocess.run", return_value=result):
-        valid, message = Config.check_source_text("[ids]\n*\n")
-
-    assert valid is False
-    assert message == "ERROR: line 4: invalid action"
+@pytest.mark.parametrize(
+    ("exit_code", "output", "expected"),
+    [
+        (0, "Parsing /tmp/c.conf\n\nNo errors found.\n", (True, "keyd syntax valid")),
+        (
+            1,
+            "Parsing /tmp/c.conf\nERROR: line 4: invalid action\n",
+            (False, "ERROR: line 4: invalid action"),
+        ),
+        (1, "Parsing /tmp/c.conf\n", (False, "Invalid keyd syntax")),
+    ],
+)
+def test_interpret_keyd_check_reports_the_last_error(exit_code, output, expected):
+    """The generated-config panel receives keyd's concise verdict."""
+    assert interpret_keyd_check(exit_code, output) == expected
 
 
-def test_check_source_text_handles_missing_keyd():
-    """Preview remains usable on systems where keyd validation is unavailable."""
-    with patch("subprocess.run", side_effect=FileNotFoundError):
-        valid, message = Config.check_source_text("[ids]\n*\n")
+def test_poll_disk_change_reports_only_external_writes(config_dirs):
+    """Saving is not an external change; another program's write is, once."""
+    local, _ = config_dirs
+    path = local / "watched.conf"
+    path.write_text("[ids]\n1234:5678\n\n[main]\na = b\n")
+    config = Config("watched.conf")
 
-    assert valid is None
-    assert message == "keyd check unavailable"
+    assert config.poll_disk_change() is False
+
+    config.set_mapping("main", "a", "c")
+    config.write(config.source())
+
+    assert config.poll_disk_change() is False
+
+    path.write_text("[ids]\n1234:5678\n\n[main]\na = d\n")
+
+    assert config.poll_disk_change() is True
+    assert config.poll_disk_change() is False
+    config.load()
+    assert config.layers["main"]["a"] == "d"

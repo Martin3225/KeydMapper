@@ -3,7 +3,7 @@
 import subprocess
 from unittest.mock import patch
 
-from keyd.devices import get_devices
+from keyd.devices import connected_device_names, describe_devices, get_devices
 
 
 def test_get_devices_success():
@@ -82,3 +82,42 @@ def test_get_devices_file_not_found():
 
         devices = get_devices()
         assert not devices
+
+
+PROC_DEVICES = """I: Bus=0003 Vendor=1532 Product=0099 Version=0111
+N: Name="Razer Razer Basilisk V3 Keyboard"
+H: Handlers=sysrq kbd event5
+
+I: Bus=0003 Vendor=1532 Product=0099 Version=0111
+N: Name="Razer Razer Basilisk V3"
+H: Handlers=mouse2 event4
+
+I: Bus=0019 Vendor=0000 Product=0001 Version=0000
+N: Name="Power Button"
+"""
+
+
+def test_connected_device_names_prefers_the_base_device(tmp_path, monkeypatch):
+    """One device exposes several input nodes; the shortest name is its own."""
+    proc = tmp_path / "devices"
+    proc.write_text(PROC_DEVICES)
+    monkeypatch.setattr("keyd.devices.INPUT_DEVICES_PATH", str(proc))
+
+    names = connected_device_names()
+
+    assert names["1532:0099"] == "Razer Basilisk V3"
+    assert names["0000:0001"] == "Power Button"
+
+
+def test_describe_devices_names_connected_ids_only():
+    """Disconnected devices and wildcards stay understandable."""
+    names = {"1532:0099": "Razer Basilisk V3"}
+
+    assert describe_devices(["k:1532:0099"], names) == (
+        "Razer Basilisk V3 (k:1532:0099)"
+    )
+    assert describe_devices(["1532:0228", "-1532:0099"], names) == (
+        "1532:0228 (not connected)"
+    )
+    assert describe_devices(["*"], names) == "All keyboards"
+    assert describe_devices([], names) == "No device ids"

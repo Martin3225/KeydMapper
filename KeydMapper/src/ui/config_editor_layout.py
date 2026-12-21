@@ -1,5 +1,6 @@
 """Integrated physical-layout mode for :mod:`ui.config_editor`."""
 
+from keyd.devices import connected_device_names, describe_devices
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 from ui.key_item import KeyItem
 from ui.record_button import RecordButton
+from ui.theme import Tone, heading, set_tone
 
 # This feature mixin is composed into ConfigEditor and shares its editor shell.
 # pylint: disable=no-member,too-many-instance-attributes
@@ -24,7 +26,7 @@ class PhysicalLayoutMixin:
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.HLine)
         parent_layout.addWidget(divider)
-        parent_layout.addWidget(QLabel("KEYBOARD"))
+        parent_layout.addWidget(heading("KEYBOARD"))
 
         self.keyboard_layout_btn = QPushButton("⌨  Physical layout")
         self.keyboard_layout_btn.setCheckable(True)
@@ -32,10 +34,11 @@ class PhysicalLayoutMixin:
         self.keyboard_layout_btn.clicked.connect(self._toggle_layout_mode)
         parent_layout.addWidget(self.keyboard_layout_btn)
 
-        device_id = getattr(self.config, "device_id", None)
-        self.device_label = QLabel(str(device_id or "Unknown device"))
+        self.device_label = QLabel(
+            describe_devices(self.config.device_ids, connected_device_names())
+        )
         self.device_label.setWordWrap(True)
-        self.device_label.setStyleSheet("color: #777;")
+        set_tone(self.device_label, Tone.MUTED)
         parent_layout.addWidget(self.device_label)
 
     def _build_layout_inspector(self) -> None:
@@ -43,9 +46,7 @@ class PhysicalLayoutMixin:
         self.layout_inspector = QWidget()
         layout = QVBoxLayout(self.layout_inspector)
         layout.setContentsMargins(6, 6, 6, 6)
-        title = QLabel("KEY")
-        title.setStyleSheet("font-weight: bold;")
-        layout.addWidget(title)
+        layout.addWidget(heading("KEY"))
 
         self.layout_selection_hint = QLabel("Select a key on the keyboard")
         self.layout_selection_hint.setWordWrap(True)
@@ -84,14 +85,14 @@ class PhysicalLayoutMixin:
         actions.addWidget(self.layout_load_btn)
         layout.addLayout(actions)
         layout.addStretch()
-        layout.addWidget(
-            QLabel(
-                "Insert: add key · Delete: remove\n"
-                "Ctrl+A: select all · Ctrl+C/V: copy/paste\n"
-                "Drag: move · Ctrl+drag: snap to grid\n"
-                "Scroll: zoom"
-            )
+        shortcuts_hint = QLabel(
+            "Insert: add key · Delete: remove\n"
+            "Ctrl+A: select all · Ctrl+C/V: copy/paste\n"
+            "Drag: move · Ctrl+drag: snap to grid\n"
+            "Scroll: zoom"
         )
+        set_tone(shortcuts_hint, Tone.MUTED)
+        layout.addWidget(shortcuts_hint)
         self.inspector_stack.addWidget(self.layout_inspector)
 
     def activate_mode(self) -> None:
@@ -118,14 +119,15 @@ class PhysicalLayoutMixin:
                 self._layout_editor.reload_saved_layout()
             self._leave_layout_mode()
             return
-        self.cancel_requested.emit()
+        if self.confirm_close():
+            self.cancel_requested.emit()
 
     def _toggle_layout_mode(self, checked: bool) -> None:
         """Enter or finish physical-layout editing from the left navigation."""
         if checked:
             self.enter_layout_mode()
         elif self._editing_layout:
-            self._save()
+            self.save()
 
     def enter_layout_mode(self) -> None:
         """Switch the same canvas and inspector into physical-layout editing."""
@@ -138,13 +140,15 @@ class PhysicalLayoutMixin:
         self.layer_list.setEnabled(False)
         self.new_layer_btn.setEnabled(False)
         self.delete_layer_btn.setEnabled(False)
-        self.enable_btn.setEnabled(False)
+        self.enabled_checkbox.setEnabled(False)
         self.undo_btn.setEnabled(False)
         self.redo_btn.setEnabled(False)
-        self.save_apply_btn.setText("Save layout and Done")
-        self.save_apply_btn.setEnabled(True)
+        self.apply_btn.hide()
+        self.save_config_btn.setText("Save layout and Done")
+        self.save_config_btn.setEnabled(True)
         self.overall_status.setText("Editing physical layout")
-        self.overall_status.setStyleSheet("")
+        self.overall_status.setToolTip("")
+        set_tone(self.overall_status, Tone.NORMAL)
         self.inspector_stack.setCurrentWidget(self.layout_inspector)
         self._layout_editor.activate_mode()
         self._update_layout_selection()
@@ -161,14 +165,16 @@ class PhysicalLayoutMixin:
         self.keyboard_layout_btn.blockSignals(False)
         self.layer_list.setEnabled(True)
         self.new_layer_btn.setEnabled(True)
-        self.enable_btn.setEnabled(True)
-        self.save_apply_btn.setText("Save and Apply")
+        self.enabled_checkbox.setEnabled(True)
+        self.save_config_btn.setText("Save")
+        self.apply_btn.show()
         self.inspector_stack.setCurrentWidget(self.inspector_splitter)
         self._activate_config_mode()
         self._refresh_layer_widgets(self._current_layer)
         self._update_history_actions()
         self._update_overall_status()
         self._run_keyd_validation()
+        self.check_disk_changes()
 
     def _update_layout_selection(self) -> None:
         """Update the integrated Key inspector from the shared scene selection."""

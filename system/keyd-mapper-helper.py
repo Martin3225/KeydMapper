@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Privileged helper for keyd config updates and physical input recording.
+"""Privileged helper for keyd config updates, removal, and input recording.
 
 This file must be installed root-owned and must never be executed with elevated
 privileges directly from a user-writable source checkout.
@@ -69,14 +69,6 @@ def _validated_name(value: str) -> str:
             "must end in .conf or .disabled, and cannot exceed 128 characters."
         )
     return value
-
-
-def _validate_rename_pair(name: str, old_name: str | None) -> None:
-    """Allow old-name removal only for an enable/disable suffix change."""
-    if old_name and name.rsplit(".", 1)[0] != old_name.rsplit(".", 1)[0]:
-        raise ApplyError(
-            "The previous config name must have the same base name."
-        )
 
 
 def _validated_source(source_text: str) -> bytes:
@@ -364,7 +356,6 @@ def _restore(
 
 def apply(source: bytes, name: str, old_name: str | None) -> None:
     """Validate, atomically install, restart, and roll back on failure."""
-    _validate_rename_pair(name, old_name)
     _check_system_paths()
     target_path = os.path.join(CONFIG_DIRECTORY, name)
     old_path = (
@@ -416,6 +407,26 @@ def apply(source: bytes, name: str, old_name: str | None) -> None:
     for backup in (target_backup, old_backup):
         if backup and os.path.lexists(backup):
             os.unlink(backup)
+
+
+def remove(name: str) -> None:
+    """Remove one installed config, restart keyd, and roll back on failure."""
+    _check_system_paths()
+    path = os.path.join(CONFIG_DIRECTORY, name)
+    if not os.path.lexists(path):
+        return
+    _assert_replaceable_file(path)
+    backup = _unique_path("remove-backup")
+    os.replace(path, backup)
+    try:
+        _run_checked(
+            [SYSTEMCTL_COMMAND, "restart", "keyd.service"],
+            "keyd restart",
+        )
+    except Exception:
+        _restore(path, backup, None, None, False)
+        raise
+    os.unlink(backup)
 
 
 @contextmanager
@@ -491,6 +502,24 @@ def _apply_request(request: dict[str, object]) -> None:
         apply(_validated_source(source), name, old_name)
 
 
+def _remove_request(request: dict[str, object]) -> None:
+    if set(request) != {"operation", "name"} or request.get(
+        "operation"
+    ) != "remove":
+        raise ApplyError("The helper request has unsupported fields.")
+
+    name = request.get("name")
+    if not isinstance(name, str):
+        raise ApplyError("The config name must be text.")
+    try:
+        name = _validated_name(name)
+    except argparse.ArgumentTypeError as error:
+        raise ApplyError(str(error)) from error
+
+    with _transaction_lock():
+        remove(name)
+
+
 def _record_request(
     request: dict[str, object],
 ) -> tuple[dict[str, object], bool]:
@@ -520,6 +549,10 @@ def _run_session() -> int:
             operation = request.get("operation")
             if operation == "apply":
                 _apply_request(request)
+                response = {"ok": True}
+                parent_closed = False
+            elif operation == "remove":
+                _remove_request(request)
                 response = {"ok": True}
                 parent_closed = False
             elif operation == "record":

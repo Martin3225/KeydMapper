@@ -1,6 +1,5 @@
 """Shared source/visual undo history for :mod:`ui.config_editor`."""
 
-from keyd.config import Config
 from PySide6.QtCore import QTimer
 
 # This feature mixin is composed into ConfigEditor and shares its editor shell.
@@ -20,11 +19,10 @@ class ConfigHistoryMixin:
         self._history_timer.setInterval(350)
         self._history_timer.timeout.connect(self._commit_source_history)
 
-    def _initialize_history(self, initial_source: str | None) -> None:
-        """Establish the initial document snapshot, when source is available."""
-        if initial_source is not None:
-            self._history = [initial_source]
-            self._history_index = 0
+    def _initialize_history(self, initial_source: str) -> None:
+        """Establish the initial document snapshot."""
+        self._history = [initial_source]
+        self._history_index = 0
         self._update_history_actions()
 
     def _record_history(self, text: str) -> None:
@@ -42,8 +40,7 @@ class ConfigHistoryMixin:
 
     def _commit_source_history(self) -> None:
         """Group adjacent source keystrokes into one undo step."""
-        if self._has_live_source:
-            self._record_history(self.source_editor.toPlainText())
+        self._record_history(self.source_editor.toPlainText())
 
     def _update_history_actions(self) -> None:
         """Enable only history directions that currently have a snapshot."""
@@ -68,28 +65,15 @@ class ConfigHistoryMixin:
         self._restore_history_snapshot()
 
     def _restore_history_snapshot(self) -> None:
-        """Restore source and visual state from the selected history item."""
+        """Restore the source now; the visual model follows once keyd accepts it."""
         text = self._history[self._history_index]
         self._history_guard = True
         self.source_editor.blockSignals(True)
         self.source_editor.setPlainText(text)
         self.source_editor.blockSignals(False)
-
-        source_valid = False
-        if not Config.diagnostics(text):
-            valid, _ = Config.check_source_text(text)
-            source_valid = valid is not False
-        if source_valid:
-            self.config.update_from_text(text)
-            self._refresh_layer_widgets(self._current_layer)
-            self._refresh_scene_values()
-            self.source_editor.set_completion_layers(self.config.layer_order)
-            self.set_value_action.on_layer_changed(self._current_layer)
-            self.keyd_action.on_layer_changed(self._current_layer)
-            self._on_selection_changed()
-
-        self._pending_source_text = None
         self._history_guard = False
-        self._update_source_status()
+
+        self._pending_source_text = text
+        self._update_source_status(validate_now=True)
         self._update_overall_status()
         self._update_history_actions()

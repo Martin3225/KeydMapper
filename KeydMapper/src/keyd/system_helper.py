@@ -61,18 +61,31 @@ def helper_installation_issue() -> str | None:
     return None
 
 
+def is_valid_config_name(name: str) -> bool:
+    """Return whether the privileged helper accepts ``name`` as a filename."""
+    return len(name) <= 128 and _CONFIG_NAME.fullmatch(name) is not None
+
+
 def _validate_names(name: str, old_name: str | None) -> None:
     for candidate in (name, old_name):
-        if candidate and (
-            len(candidate) > 128 or not _CONFIG_NAME.fullmatch(candidate)
-        ):
+        if candidate and not is_valid_config_name(candidate):
             raise SystemHelperError(
                 f"Unsafe or unsupported config name: {candidate!r}"
             )
-    if old_name and name.rsplit(".", 1)[0] != old_name.rsplit(".", 1)[0]:
-        raise SystemHelperError(
-            "The previous config name must have the same base name."
-        )
+
+
+# Replies from helpers installed before rename/remove support existed.
+_OUTDATED_HELPER_ERRORS = frozenset(
+    {
+        "The helper request has an unsupported operation.",
+        "The previous config name must have the same base name.",
+    }
+)
+_OUTDATED_HELPER_MESSAGE = (
+    "The installed system helper is outdated. Run "
+    "'sudo ./scripts/install-system-helper.sh' from the KeydMapper project "
+    "directory, then try again."
+)
 
 
 class _SystemHelperSession:
@@ -90,16 +103,26 @@ class _SystemHelperSession:
         name: str,
         old_name: str | None,
     ) -> None:
+        """Install ``source`` as ``name`` and remove ``old_name``, if given."""
+        self._transact(
+            {
+                "operation": "apply",
+                "name": name,
+                "old_name": old_name,
+                "source": source,
+            }
+        )
+
+    def remove(self, name: str) -> None:
+        """Remove one installed config and restart keyd."""
+        self._transact({"operation": "remove", "name": name})
+
+    def _transact(self, payload: dict[str, object]) -> None:
         """Send one serialized transaction through the authenticated pipe."""
         with self._lock:
             process = self._ensure_started()
             request = json.dumps(
-                {
-                    "operation": "apply",
-                    "name": name,
-                    "old_name": old_name,
-                    "source": source,
-                },
+                payload,
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
@@ -116,6 +139,8 @@ class _SystemHelperSession:
 
             if response.get("ok") is not True:
                 message = response.get("error")
+                if isinstance(message, str) and message in _OUTDATED_HELPER_ERRORS:
+                    raise SystemHelperError(_OUTDATED_HELPER_MESSAGE)
                 raise SystemHelperError(
                     str(message) if message else "The system transaction failed."
                 )
@@ -343,6 +368,12 @@ def apply_config(
     """Apply one config through the helper authorized for this app session."""
     _validate_names(name, old_name)
     _SESSION.apply(source, name, old_name)
+
+
+def remove_config(name: str) -> None:
+    """Remove one installed config through the authorized helper session."""
+    _validate_names(name, None)
+    _SESSION.remove(name)
 
 
 def record_key(

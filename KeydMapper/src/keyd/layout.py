@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import asdict, dataclass, field
 
-from constants import KEYD_CONFIG_PATH, LAYOUTS_PATH, RES_PATH
+from constants import CONFIGS_PATH, LAYOUTS_PATH, RES_PATH
 
 
 @dataclass
@@ -77,8 +77,8 @@ def save_layout(layout: Layout) -> None:
 
 
 def get_device_id_from_config(config_name: str) -> str:
-    """Returns the device ID from the start of a keyd config file."""
-    path = os.path.join(KEYD_CONFIG_PATH, config_name)
+    """Returns the device ID from the start of a library config file."""
+    path = os.path.join(CONFIGS_PATH, config_name)
     try:
         with open(path, "r", encoding="utf-8") as f:
             lines = f.readlines()

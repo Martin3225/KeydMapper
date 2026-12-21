@@ -1,6 +1,7 @@
 """Tests for the shared keyd action catalogue and round-trip parser."""
 
 import shutil
+import subprocess
 
 import pytest
 
@@ -17,7 +18,7 @@ from keyd.actions import (
     parse_action,
     split_action_arguments,
 )
-from keyd.config import Config
+from keyd.config import interpret_keyd_check
 
 
 ACTION_CASES = (
@@ -199,7 +200,7 @@ def test_catalogue_and_completions_cover_every_low_level_action():
 
 
 @pytest.mark.skipif(shutil.which("keyd") is None, reason="keyd is not installed")
-def test_complete_generated_action_config_is_accepted_by_keyd():
+def test_complete_generated_action_config_is_accepted_by_keyd(tmp_path):
     """Exercise all generated action forms against keyd's real parser."""
     source = """[ids]
 *
@@ -229,6 +230,18 @@ r = setlayout(colemak)
 [colemak:layout]
 """
 
-    valid, message = Config.check_source_text(source)
+    path = tmp_path / "actions.conf"
+    path.write_text(source)
+    result = subprocess.run(
+        ["keyd", "check", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    valid, message = interpret_keyd_check(
+        result.returncode, result.stdout + result.stderr
+    )
 
     assert valid is True, message

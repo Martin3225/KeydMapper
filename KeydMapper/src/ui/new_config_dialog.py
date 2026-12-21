@@ -1,8 +1,6 @@
 """Dialog for creating a new keyd configuration file."""
 
-import os
-
-from constants import KEYD_CONFIG_PATH
+from keyd import library
 from keyd.devices import get_devices
 from PySide6.QtWidgets import (
     QComboBox,
@@ -14,6 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.theme import Tone, set_tone
 
 
 class NewConfigDialog(QDialog):
@@ -34,7 +33,7 @@ class NewConfigDialog(QDialog):
         layout.addWidget(self._name_input)
 
         self._error_label = QLabel("")
-        self._error_label.setStyleSheet("color: red;")
+        set_tone(self._error_label, Tone.NEGATIVE)
         layout.addWidget(self._error_label)
 
         layout.addWidget(QLabel("Select device:"))
@@ -75,10 +74,7 @@ class NewConfigDialog(QDialog):
     @property
     def config_name(self) -> str:
         """Returns the sanitized configuration filename."""
-        name = self._name_input.text().strip()
-        if name and not name.endswith((".conf", ".disabled")):
-            name += ".conf"
-        return name
+        return library.normalise_config_name(self._name_input.text())
 
     @property
     def device_id(self) -> str:
@@ -87,22 +83,8 @@ class NewConfigDialog(QDialog):
 
     def _on_ok(self):
         """Validates the input and accepts the dialog if valid."""
-        error = self._validate()
+        error = library.config_name_error(self.config_name)
         if error:
             self._error_label.setText(error)
         else:
             self.accept()
-
-    def _validate(self) -> str | None:
-        """Checks for naming conflicts and invalid characters."""
-        name = self.config_name
-        if not name:
-            return "Name cannot be empty."
-        if len(name) > 100:
-            return "Name is too long (max 100 chars)."
-        for char in ["/", "\\", ":", "*", "?", '"', "<", ">", "|"]:
-            if char in name:
-                return f"Invalid character: {char}"
-        if os.path.exists(os.path.join(KEYD_CONFIG_PATH, name)):
-            return "A config with this name already exists."
-        return None

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
-import tempfile
 from copy import deepcopy
 
-from constants import CONFIGS_PATH, KEYD_CONFIG_PATH
+from constants import CONFIGS_PATH
+from keyd import library
 from keyd.layout import get_device_id_from_config
 from keyd.system_helper import SystemHelperError, apply_config
 
@@ -41,32 +40,58 @@ class ConfigSaveError(Exception):
     """Exception raised when saving the configuration fails."""
 
 
-class Config:
-    """Represents a keyd config while retaining its original source text."""
+class Config:  # pylint: disable=too-many-instance-attributes
+    """A library config (``CONFIGS_PATH``) that retains its original source text.
+
+    The library file is the document being edited. :meth:`write` saves it;
+    :meth:`apply` installs the saved file into ``/etc/keyd`` through the
+    privileged helper.
+    """
 
     def __init__(self, name: str, device_id: str | None = None) -> None:
         self.name = name
         self.device_id = (
             device_id if device_id else get_device_id_from_config(self.name)
         )
-        self.keyd_path = os.path.join(KEYD_CONFIG_PATH, self.name)
+        self.path = os.path.join(CONFIGS_PATH, self.name)
 
         self.layers: dict[str, dict[str, str]] = {}
         self.special_sections: dict[str, list[str]] = {}
         self.layer_order: list[str] = []
         self.source_text = ""
+        # Last text read from or written to ``path`` (None: never saved); it
+        # tells unsaved edits and other programs' writes apart.
+        self.saved_text: str | None = None
+        # Content of the installed copy in /etc/keyd (None: not installed).
+        self.applied_text: str | None = None
 
         self.load()
 
     def load(self) -> None:
-        """Load and parse the keyd configuration file."""
-        if not os.path.exists(self.keyd_path):
+        """Load and parse the library file, or start an empty config."""
+        self.refresh_applied_text()
+        if not os.path.exists(self.path):
+            self.saved_text = None
             self._reset_model()
             self._ensure_main_layer()
             return
 
-        with open(self.keyd_path, "r", encoding="utf-8") as file:
-            self.update_from_text(file.read())
+        with open(self.path, "r", encoding="utf-8") as file:
+            text = file.read()
+        self.saved_text = text
+        self.update_from_text(text)
+
+    def poll_disk_change(self) -> bool:
+        """Return True once for each file version written by another program."""
+        try:
+            with open(self.path, "r", encoding="utf-8") as file:
+                text = file.read()
+        except OSError:
+            return False
+        if text == self.saved_text:
+            return False
+        self.saved_text = text
+        return True
 
     def update_from_text(self, text: str) -> None:
         """Replace the live source and rebuild the visual-editor model from it."""
@@ -154,16 +179,31 @@ class Config:
         self.layer_order.append(name)
         self.source_text = self._append_layer(self._initial_source(), name, {})
 
+    def layer_with_base(self, base: str) -> str | None:
+        """Return the layer heading that actions reference as ``base``."""
+        return next(
+            (
+                layer
+                for layer in self.layer_order
+                if layer.split(":", 1)[0] == base
+            ),
+            None,
+        )
+
     def rename_layer(self, old_name: str, new_name: str) -> None:
-        """Rename a layer and its action references without losing source context."""
+        """Rename a layer and its action references without losing source context.
+
+        Changing only the suffix (``nav:A`` to ``nav:C-A``) keeps references.
+        """
         if old_name == new_name or old_name not in self.layers:
             return
         if old_name == "main":
             raise ValueError("The main layer cannot be renamed")
         if not new_name:
             raise ValueError("Layer name cannot be empty")
-        if new_name in self.layers:
-            raise ValueError(f"Layer '{new_name}' already exists")
+        existing = self.layer_with_base(new_name.split(":", 1)[0])
+        if existing not in (None, old_name):
+            raise ValueError(f"Layer '{existing}' already exists")
 
         source = self._initial_source()
         lines = source.splitlines(keepends=True)
@@ -435,132 +475,75 @@ class Config:
                 return [f"Content outside a section on line {line_number}"]
         return []
 
-    @staticmethod
-    def check_source_text(text: str) -> tuple[bool | None, str]:
-        """Validate unsaved source with ``keyd check`` using a temporary config."""
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        """Return the devices listed in the live ``[ids]`` section."""
+        ids = library.ids_from_lines(self.special_sections.get("ids", ()))
+        if not ids and self.device_id:
+            # A new config has no parsed source yet, only its target device.
+            return (self.device_id,)
+        return ids
+
+    @property
+    def is_applied(self) -> bool:
+        """Return whether keyd reads exactly the saved library file."""
+        return self.saved_text is not None and self.saved_text == self.applied_text
+
+    def refresh_applied_text(self) -> None:
+        """Re-read the installed copy after /etc/keyd changed."""
+        self.applied_text = library.system_text(self.name)
+
+    def write(self, text: str) -> None:
+        """Save ``text`` as the library file without touching /etc/keyd."""
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                suffix=".conf",
-            ) as temporary_file:
-                temporary_file.write(text)
-                temporary_file.flush()
-                result = subprocess.run(
-                    ["keyd", "check", temporary_file.name],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-        except FileNotFoundError:
-            return None, "keyd check unavailable"
-        except subprocess.TimeoutExpired:
-            return False, "keyd syntax check timed out"
+            os.makedirs(CONFIGS_PATH, exist_ok=True)
+            with open(self.path, "w", encoding="utf-8") as file:
+                file.write(text)
+        except OSError as exc:
+            raise ConfigSaveError(f"Could not save {self.path}:\n{exc}") from exc
+        self.saved_text = text
 
-        output = ((result.stdout or "") + (result.stderr or "")).strip()
-        if result.returncode == 0 and "No errors found." in output:
-            return True, "keyd syntax valid"
+    def apply(self) -> None:
+        """Install the saved library file in /etc/keyd and restart keyd.
 
-        error_lines = [
-            line.strip()
-            for line in output.splitlines()
-            if line.strip() and not line.startswith("Parsing ")
-        ]
-        return False, error_lines[-1] if error_lines else "Invalid keyd syntax"
-
-    def save(self) -> None:
-        """Save locally, validate, then copy the config to the system path."""
-        os.makedirs(CONFIGS_PATH, exist_ok=True)
-        local_path = os.path.join(CONFIGS_PATH, self.name)
-
-        self._write_config_to_local(local_path)
-        self._copy_to_system(local_path)
-
-    def check(self) -> str | None:
-        """Run ``keyd check`` and return its output when validation fails."""
-        local_path = os.path.join(CONFIGS_PATH, self.name)
-        if not os.path.exists(local_path):
-            return None
+        The privileged helper validates the file with ``keyd check`` first.
+        An installed copy with the other suffix is removed, so keyd never
+        sees both an enabled and a disabled version.
+        """
+        if self.saved_text is None:
+            raise ConfigSaveError("Save the configuration before applying it.")
+        sibling = library.with_enabled(self.name, not library.is_enabled(self.name))
+        old_name = sibling if library.system_text(sibling) is not None else None
         try:
-            result = subprocess.run(
-                ["keyd", "check", local_path],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            output = (result.stdout or "") + (result.stderr or "")
-            if "No errors found." not in output:
-                return output.strip()
-        except FileNotFoundError:
-            pass
-        return None
-
-    def _write_config_to_local(self, local_path: str) -> None:
-        """Write the lossless live source and validate it."""
-        try:
-            with open(local_path, "w", encoding="utf-8") as file:
-                file.write(self.source())
-        except Exception as exc:
-            raise ConfigSaveError(
-                f"Error writing locally to {local_path}: {exc}"
-            ) from exc
-
-        warning = self.check()
-        if warning:
-            raise ConfigSaveError(f"Cannot save invalid configuration:\n\n{warning}")
-
-    def _copy_to_system(self, local_path: str, old_name: str | None = None) -> None:
-        """Apply through the installed root-owned helper without invoking a shell."""
-        try:
-            with open(local_path, "r", encoding="utf-8") as local_config:
-                apply_config(
-                    local_config.read(),
-                    self.name,
-                    old_name,
-                )
-        except (OSError, SystemHelperError) as exc:
+            apply_config(self.saved_text, self.name, old_name)
+        except SystemHelperError as exc:
             raise ConfigSaveError(
                 f"Failed to apply config to system:\n{exc}"
             ) from exc
+        self.applied_text = self.saved_text
 
-        if old_name:
-            local_old = os.path.join(CONFIGS_PATH, old_name)
-            if local_old != local_path and os.path.exists(local_old):
-                os.remove(local_old)
+    def rename(self, new_name: str) -> None:
+        """Rename the library file and its installed copy, if they exist."""
+        if self.saved_text is not None:
+            try:
+                library.rename_config(self.name, new_name)
+            except (OSError, SystemHelperError) as exc:
+                raise ConfigSaveError(
+                    f"Could not rename {self.name}:\n{exc}"
+                ) from exc
+        self.name = new_name
+        self.path = os.path.join(CONFIGS_PATH, new_name)
+        self.refresh_applied_text()
 
-    def set_config_enable(self, enable: bool) -> None:
-        """Enable or disable the configuration by saving it under a new suffix."""
-        old_name = self.name
-        new_name = ".".join(self.name.split(".")[:-1]) + (
-            ".conf" if enable else ".disabled"
-        )
-        if old_name == new_name:
-            return
 
-        self._update_name(new_name)
-        local_new = os.path.join(CONFIGS_PATH, new_name)
-        previous_local: bytes | None = None
-        if os.path.isfile(local_new):
-            with open(local_new, "rb") as previous_file:
-                previous_local = previous_file.read()
-
-        try:
-            self._write_config_to_local(local_new)
-            self._copy_to_system(local_new, old_name)
-        except Exception:
-            if previous_local is None:
-                try:
-                    os.remove(local_new)
-                except FileNotFoundError:
-                    pass
-            else:
-                with open(local_new, "wb") as previous_file:
-                    previous_file.write(previous_local)
-            self._update_name(old_name)
-            raise
-
-    def _update_name(self, name: str) -> None:
-        """Update internal references to the configuration name and path."""
-        self.name = name
-        self.keyd_path = os.path.join(KEYD_CONFIG_PATH, name)
+def interpret_keyd_check(exit_code: int, output: str) -> tuple[bool, str]:
+    """Turn ``keyd check`` output into a validity flag and a short message."""
+    output = output.strip()
+    if exit_code == 0 and "No errors found." in output:
+        return True, "keyd syntax valid"
+    error_lines = [
+        line.strip()
+        for line in output.splitlines()
+        if line.strip() and not line.startswith("Parsing ")
+    ]
+    return False, error_lines[-1] if error_lines else "Invalid keyd syntax"
