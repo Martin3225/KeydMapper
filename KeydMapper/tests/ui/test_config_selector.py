@@ -52,7 +52,12 @@ def test_lists_enabled_configs_first_with_their_entries(config_dirs) -> None:
     assert _names(selector) == ["b.conf", "c.conf", "a.disabled", "d.disabled"]
     entry = selector.config_list.item(0).data(ENTRY_ROLE)
     assert entry.name == "b.conf" and entry.state is SyncState.APPLIED
-    assert entry_pills(entry) == [("Applied", Tone.POSITIVE)]
+    assert entry_pills(entry) == [
+        ("Enabled", Tone.POSITIVE),
+        ("Applied", Tone.POSITIVE),
+    ]
+    disabled = selector.config_list.item(2).data(ENTRY_ROLE)
+    assert entry_pills(disabled) == [("Not applied", Tone.WARNING)]
     assert selector.notice_label.isHidden()
     assert selector.config_list.currentRow() == 0
 

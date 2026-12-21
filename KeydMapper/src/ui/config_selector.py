@@ -11,7 +11,6 @@ from PySide6.QtCore import (
     QModelIndex,
     QPersistentModelIndex,
     QRect,
-    QRectF,
     QSize,
     Qt,
     QUrl,
@@ -79,15 +78,13 @@ def _join(names) -> str:
 def entry_pills(entry: LibraryEntry) -> list[tuple[str, Tone]]:
     """Return the status pills shown for ``entry``, left to right.
 
-    Enabled configs are outlined instead of labelled.
+    Only enabled configs are labelled; disabled ones need no pill.
     """
-    pills = [
-        (
-            ("Applied", Tone.POSITIVE)
-            if entry.state is SyncState.APPLIED
-            else ("Not applied", Tone.WARNING)
-        )
-    ]
+    pills = [("Enabled", Tone.POSITIVE)] if entry.enabled else []
+    if entry.state is SyncState.APPLIED:
+        pills.append(("Applied", Tone.POSITIVE))
+    else:
+        pills.append(("Not applied", Tone.WARNING))
     if entry.conflicts:
         pills.append(("Conflict", Tone.NEGATIVE))
     return pills
@@ -142,15 +139,10 @@ def row_color(
 
 
 class ConfigItemDelegate(QStyledItemDelegate):
-    """Paints a row as filename, device summary and outline status pills.
-
-    Rows of enabled configs get a rounded outline.
-    """
+    """Paints a row as filename, device summary and outline status pills."""
 
     MARGIN = 10
     PILL_SPACING = 6
-    OUTLINE_INSET = 2
-    OUTLINE_WIDTH = 2
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -201,17 +193,6 @@ class ConfigItemDelegate(QStyledItemDelegate):
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if entry.enabled:
-            inset = self.OUTLINE_INSET + self.OUTLINE_WIDTH / 2
-            outline = QRectF(opt.rect).adjusted(inset, inset, -inset, -inset)
-            painter.setPen(
-                QPen(
-                    row_color(Tone.POSITIVE, palette, selected, enabled),
-                    self.OUTLINE_WIDTH,
-                )
-            )
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(outline, 6, 6)
         painter.setFont(normal)
         pad = metrics.horizontalAdvance(" ") * 2
         pill_height = metrics.height() + 4
