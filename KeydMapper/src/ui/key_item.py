@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QStyleOptionGraphicsItem,
     QWidget,
 )
-from ui.binding_display import KeyDisplay, display_for_key
+from ui.binding_display import KeyDisplay, KeyIcon, display_for_key
+from ui.key_icons import draw_icon
 
 KEY_MIN_WIDTH: int = 20
 KEY_MIN_HEIGHT: int = 20
@@ -23,6 +24,15 @@ HANDLE_SIZE: int = 10
 CORNER_RADIUS: int = 4
 BORDER_WIDTH: int = 1
 TEXT_PADDING: int = 2
+ICON_MAX_SIZE: int = 32
+ICON_CAPTION_HEIGHT: int = 12
+ICON_CAPTION_MIN_KEY_HEIGHT: int = 30
+LEGEND_HEIGHT: int = 11
+LEGEND_MIN_KEY_HEIGHT: int = 50
+LEGEND_OPACITY: float = 0.8
+UNBOUND_OPACITY: float = 0.65
+# Below this zoom small print is unreadable; its space goes to the main content.
+SMALL_PRINT_MIN_ZOOM: float = 0.6
 
 # Colors
 COLOR_OVERLAP_FILL = QColor("#c0392b")
@@ -35,6 +45,8 @@ COLOR_CHANGED_SELECTED_FILL = QColor("#1e8449")
 COLOR_CHANGED_SELECTED_BORDER = QColor("#27ae60")
 COLOR_DEFAULT_FILL = QColor("#4a7cb8")
 COLOR_DEFAULT_BORDER = QColor("#6a9cd8")
+COLOR_UNBOUND_FILL = QColor("#2d333b")
+COLOR_UNBOUND_BORDER = QColor("#4b5560")
 COLOR_HANDLE_FILL = QColor("white")
 COLOR_TEXT = QColor("white")
 COLOR_BADGE_FILL = QColor("#6c5ce7")
@@ -145,6 +157,8 @@ class KeyItem(QGraphicsItem):
             return COLOR_SELECTED_FILL, COLOR_SELECTED_BORDER
         if is_changed:
             return COLOR_CHANGED_FILL, COLOR_CHANGED_BORDER
+        if self.locked:
+            return COLOR_UNBOUND_FILL, COLOR_UNBOUND_BORDER
 
         return COLOR_DEFAULT_FILL, COLOR_DEFAULT_BORDER
 
@@ -155,7 +169,7 @@ class KeyItem(QGraphicsItem):
         widget: QWidget | None = None,
     ) -> None:
         """Paints the key, its label, and resize handles if selected."""
-        _ = option, widget  # Unused by design
+        _ = widget  # Unused by design
         fill, border = self._get_colors()
 
         painter.setBrush(QBrush(fill))
@@ -169,18 +183,49 @@ class KeyItem(QGraphicsItem):
                 painter.drawRect(handle_rect)
 
         painter.setPen(QPen(COLOR_TEXT))
-        self._paint_display_content(painter, self.display_content)
-
-    def _paint_display_content(
-        self, painter: QPainter, content: KeyDisplay
-    ) -> None:
-        """Draw at most two fitted lines and an optional compact badge."""
+        zoom = option.levelOfDetailFromTransform(painter.worldTransform())
+        small_print = zoom >= SMALL_PRINT_MIN_ZOOM
         rect = self.rect.adjusted(
             TEXT_PADDING,
             TEXT_PADDING,
             -TEXT_PADDING,
             -TEXT_PADDING,
         )
+        painter.save()
+        if (
+            self.key_value
+            and small_print
+            and self.rect.height() >= LEGEND_MIN_KEY_HEIGHT
+        ):
+            painter.setOpacity(LEGEND_OPACITY)
+            self._draw_fitted_text(
+                painter,
+                QRectF(rect.left() + 1, rect.top(), rect.width() - 2, LEGEND_HEIGHT),
+                self.key_name,
+                preferred_size=9,
+                bold=False,
+                alignment=Qt.AlignmentFlag.AlignLeft,
+            )
+            rect.setTop(rect.top() + LEGEND_HEIGHT)
+        unbound = self.locked and not self.key_value and not self.isSelected()
+        painter.setOpacity(UNBOUND_OPACITY if unbound else 1.0)
+        self._paint_display_content(
+            painter, rect, self.display_content, small_print
+        )
+        painter.restore()
+
+    def _paint_display_content(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        content: KeyDisplay,
+        small_print: bool,
+    ) -> None:
+        """Draw an icon, or at most two fitted lines and a compact badge."""
+        if content.icon is not None:
+            self._draw_key_icon(painter, rect, content.icon, small_print)
+            return
+
         has_secondary = bool(content.detail or content.badge)
         if not has_secondary:
             self._draw_fitted_text(
@@ -247,6 +292,59 @@ class KeyItem(QGraphicsItem):
         self._draw_badge(painter, badge_rect, content.badge)
 
     @staticmethod
+    def _draw_key_icon(
+        painter: QPainter, rect: QRectF, icon: KeyIcon, small_print: bool
+    ) -> None:
+        """Draw a centred icon with its prefix and, if it fits, its caption."""
+        caption_height = (
+            ICON_CAPTION_HEIGHT
+            if small_print and rect.height() >= ICON_CAPTION_MIN_KEY_HEIGHT
+            else 0
+        )
+        size = min(ICON_MAX_SIZE, rect.height() - caption_height, rect.width())
+        prefix_width = 0.0
+        if icon.prefix:
+            font = painter.font()
+            font.setBold(True)
+            # On narrow keys the icon shrinks before the prefix is elided.
+            font.setPixelSize(6)
+            smallest = QFontMetricsF(font).horizontalAdvance(icon.prefix) + 3
+            size = min(
+                size,
+                rect.width() * 0.5,
+                max(rect.width() * 0.35, rect.width() - smallest),
+            )
+            font.setPixelSize(12)
+            prefix_width = min(
+                rect.width() - size,
+                QFontMetricsF(font).horizontalAdvance(icon.prefix) + 4,
+            )
+        top = rect.center().y() - (size + caption_height) / 2
+        left = rect.center().x() - (prefix_width + size) / 2
+        if icon.prefix:
+            KeyItem._draw_fitted_text(
+                painter,
+                QRectF(left, top, prefix_width - 2, size),
+                icon.prefix,
+                preferred_size=12,
+                bold=True,
+            )
+        draw_icon(
+            painter,
+            QRectF(left + prefix_width, top, size, size),
+            icon.name,
+            COLOR_TEXT,
+        )
+        if caption_height:
+            KeyItem._draw_fitted_text(
+                painter,
+                QRectF(rect.left(), top + size, rect.width(), caption_height),
+                icon.caption,
+                preferred_size=9,
+                bold=False,
+            )
+
+    @staticmethod
     def _draw_fitted_text(
         painter: QPainter,
         rect: QRectF,
@@ -254,6 +352,7 @@ class KeyItem(QGraphicsItem):
         *,
         preferred_size: int,
         bold: bool,
+        alignment: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignHCenter,
     ) -> None:
         """Fit one unwrapped line, eliding only after reaching a readable minimum."""
         font = painter.font()
@@ -277,7 +376,9 @@ class KeyItem(QGraphicsItem):
         )
         painter.setFont(font)
         painter.setPen(QPen(COLOR_TEXT))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, visible_text)
+        painter.drawText(
+            rect, alignment | Qt.AlignmentFlag.AlignVCenter, visible_text
+        )
 
     @staticmethod
     def _draw_badge(

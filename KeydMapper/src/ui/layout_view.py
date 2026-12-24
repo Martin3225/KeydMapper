@@ -3,6 +3,7 @@
 import warnings
 
 from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QTransform
 from PySide6.QtWidgets import QGraphicsView
 
 SCENE_WIDTH: int = 5000
@@ -10,6 +11,8 @@ SCENE_HEIGHT: int = 2500
 
 MIN_ZOOM: float = 0.2
 MAX_ZOOM: float = 2.0
+MAX_FIT_ZOOM: float = 1.5
+FIT_MARGIN: int = 30
 
 
 class LayoutView(QGraphicsView):
@@ -30,6 +33,31 @@ class LayoutView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self._pan_active = False
         self._pan_last: QPoint | None = None
+        self._auto_fit = True
+
+    def fit_layout(self) -> None:
+        """Show the whole layout and keep it fitted until the user zooms or pans."""
+        self._auto_fit = True
+        self.refit()
+
+    def refit(self) -> None:
+        """Fit the layout again unless the user chose their own zoom or position."""
+        scene = self.scene()
+        if not self._auto_fit or scene is None:
+            return
+        rect = scene.itemsBoundingRect()
+        if rect.isEmpty():
+            return
+        # Unlike the viewport, this size does not depend on scroll bars, which
+        # the zoom itself can show or hide.
+        size = self.maximumViewportSize()
+        zoom = min(
+            (size.width() - 2 * FIT_MARGIN) / rect.width(),
+            (size.height() - 2 * FIT_MARGIN) / rect.height(),
+        )
+        zoom = max(MIN_ZOOM, min(MAX_FIT_ZOOM, zoom))
+        self.setTransform(QTransform.fromScale(zoom, zoom))
+        self.centerOn(rect.center())
 
     def disconnect_signals(self) -> None:
         """Safely disconnects all custom signals."""
@@ -43,6 +71,12 @@ class LayoutView(QGraphicsView):
                 self.paste_requested.disconnect()
             except RuntimeError:
                 pass  # Ignore if no slots were connected
+
+    # pylint: disable=invalid-name
+    def resizeEvent(self, event) -> None:
+        """Keep an untouched view fitted to the available space."""
+        super().resizeEvent(event)
+        self.refit()
 
     # Qt framwork invalid methods names
     # pylint: disable=invalid-name
@@ -58,6 +92,8 @@ class LayoutView(QGraphicsView):
             self.paste_requested.emit()
         elif key == Qt.Key.Key_A and ctrl:
             self.select_all_requested.emit()
+        elif key == Qt.Key.Key_0 and ctrl:
+            self.fit_layout()
         elif (
             key == Qt.Key.Key_Insert
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
@@ -72,6 +108,7 @@ class LayoutView(QGraphicsView):
         """Initiates panning when the middle mouse button is pressed."""
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_active = True
+            self._auto_fit = False
             self._pan_last = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -117,6 +154,7 @@ class LayoutView(QGraphicsView):
             factor = MAX_ZOOM / current
         if abs(factor - 1.0) < 1e-9:
             return
+        self._auto_fit = False
         cursor_scene = self.mapToScene(event.position().toPoint())
         self.scale(factor, factor)
         shifted = self.mapToScene(event.position().toPoint())

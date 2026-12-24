@@ -124,6 +124,7 @@ class LayoutEditor(BaseEditor):
                     btn.name, btn.default, QRectF(btn.x, btn.y, btn.width, btn.height)
                 )
             )
+        self._view.refit()
 
     def _add_button(self) -> None:
         """Adds a new default KeyItem to the center of the view."""

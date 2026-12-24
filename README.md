@@ -16,6 +16,10 @@ available as a live, editable preview.
   and Refresh from /etc/keyd
 - Device names for connected keyboards and mice, and a warning when two
   enabled configurations target the same device
+- Icons for mouse, media, brightness, navigation and other action keys, on the
+  layout and in the key menu
+- The whole layout fits the window, with bound keys highlighted and labelled
+  with their physical key
 - Key-name suggestions while typing literal bindings and shortcuts
 - Live config preview with syntax highlighting and completion
 - Round-trip text editing without removing comments or unsupported directives
@@ -93,6 +97,7 @@ cancelled, or after the 30-second timeout.
 - Configuration list: `Enter` open, `Ctrl+D` duplicate, `F2` rename,
   `Ctrl+E` enable/disable, `Delete` delete the selected configuration
 - `F2` or double-click: rename a layer and choose its modifier
+- `Ctrl+0` on the canvas: fit the whole layout again after zooming or panning
 - `Ctrl+Q`: quit KeydMapper
 - `F1` or `Ctrl+?`: show the complete in-app shortcut reference
 
@@ -111,4 +116,6 @@ See [RELEASING.md](RELEASING.md) for the GitHub and AUR release checklist.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The bundled key icons come from [Lucide](https://lucide.dev)
+(partly redrawn) under the
+[ISC license](KeydMapper/src/ui/resources/icons/LICENSE).

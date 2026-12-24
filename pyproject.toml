@@ -8,8 +8,8 @@ version = "0.3.0"
 description = "A visual editor for keyd configuration files"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND ISC"
+license-files = ["LICENSE", "KeydMapper/src/ui/resources/icons/LICENSE"]
 authors = [
     { name = "Martin Vacek" },
 ]
@@ -50,3 +50,4 @@ where = ["KeydMapper/src"]
 
 [tool.setuptools.package-data]
 keyd = ["resources/*.layout"]
+ui = ["resources/icons/*"]

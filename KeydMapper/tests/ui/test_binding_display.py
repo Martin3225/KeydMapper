@@ -1,10 +1,53 @@
 """Tests for compact visual-key labels and their lossless tooltips."""
 
+from pathlib import Path
+
+import pytest
+from constants import ICONS_PATH
+from keyd.key_validator import get_valid_keys
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QPainter
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QStyleOptionGraphicsItem
-from ui.binding_display import display_for_key
+from ui.binding_display import KeyIcon, display_for_key
+from ui.key_icons import KEY_ICONS
 from ui.key_item import KeyItem
+
+
+@pytest.mark.parametrize(
+    ("binding", "icon"),
+    [
+        ("micmute", KeyIcon("mic-off", "", "micmute")),
+        ("leftmouse", KeyIcon("click-left", "", "LEFT")),
+        ("C-M-right", KeyIcon("arrow-right", "C-M", "right")),
+        ("noop", KeyIcon("ban", "", "NOOP")),
+        ("macro(A-leftmouse)", KeyIcon("click-left", "A", "MACRO")),
+        ("macro2(10, 50, rightmouse)", KeyIcon("click-right", "", "MACRO")),
+        (
+            "overload(media, macro(leftmouse leftmouse))",
+            KeyIcon("click-left", "2×", "HOLD · media"),
+        ),
+        # Text says more than an icon could for these.
+        ("macro(A-leftmouse M-q)", None),
+        ("oneshotm(nav, macro(leftmouse))", None),
+        ("overload(control, esc)", None),
+        ("A-tab", None),
+        ("-", None),
+        ("C--", None),
+    ],
+)
+def test_binding_icon(binding, icon):
+    """An icon appears only when the binding ends in one recognizable key."""
+    assert display_for_key("a", binding).icon == icon
+
+
+def test_every_icon_is_a_valid_key_with_a_readable_file():
+    """The mapping, keyd's key names and the shipped files stay in sync."""
+    assert set(KEY_ICONS) - {"noop"} <= set(get_valid_keys())
+    files = {path.stem for path in Path(ICONS_PATH).glob("*.svg")}
+    assert files == set(KEY_ICONS.values())
+    for name in files:
+        assert QSvgRenderer(str(Path(ICONS_PATH, f"{name}.svg"))).isValid()
 
 
 def test_oneshot_macro_uses_semantic_label_and_badge():

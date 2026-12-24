@@ -74,8 +74,9 @@ class CombinedEditor(QWidget):
         if not does_layout_exist(self.device_id):
             self.config_editor.enter_layout_mode()
 
-        # Center the view on the scene
+        # An empty layout has nothing to fit, so start in the middle of the scene
         self.shared_view.centerOn(SCENE_WIDTH / 2, SCENE_HEIGHT / 2)
+        self.shared_view.fit_layout()
 
     def shutdown(self) -> None:
         """Detach both editors before the shared scene is destroyed."""

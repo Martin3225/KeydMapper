@@ -1,10 +1,12 @@
 """Action widget for setting literal key mapping values."""
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from keyd.key_recorder import KeyRecorder
 from keyd.key_validator import get_valid_keys, is_valid_value
 from PySide6.QtCore import QModelIndex, Qt, QTimer
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QCompleter,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 from ui.actions.base import ConfigActionWidget
+from ui.key_icons import key_menu_icon
 from ui.key_item import KeyItem
 from ui.record_button import RecordButton
 
@@ -228,6 +231,10 @@ class SetValueAction(ConfigActionWidget):
 
         for category_name, keys in categories.items():
             category_menu = menu.addMenu(category_name)
+            # Tinted on opening, so icons follow a palette change.
+            category_menu.aboutToShow.connect(
+                partial(self._refresh_menu_icons, category_menu)
+            )
             for key in keys:
                 action = category_menu.addAction(key)
                 action.triggered.connect(
@@ -235,6 +242,13 @@ class SetValueAction(ConfigActionWidget):
                 )
 
         self._menu_btn.setMenu(menu)
+
+    @staticmethod
+    def _refresh_menu_icons(menu: QMenu) -> None:
+        """Give each key in ``menu`` its icon in the menu's text colour."""
+        color = menu.palette().color(QPalette.ColorRole.WindowText)
+        for action in menu.actions():
+            action.setIcon(key_menu_icon(action.text(), color))
 
     def _set_key_from_menu(self, key_name: str) -> None:
         """Sets the input value from the menu selection."""

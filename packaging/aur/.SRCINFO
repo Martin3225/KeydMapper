@@ -6,6 +6,7 @@ pkgbase = keyd-mapper
 	install = keyd-mapper.install
 	arch = any
 	license = MIT
+	license = ISC
 	checkdepends = python-pytest
 	makedepends = git
 	makedepends = python-build
@@ -14,6 +15,7 @@ pkgbase = keyd-mapper
 	makedepends = python-wheel
 	depends = keyd
 	depends = pyside6
+	depends = qt6-svg
 	depends = polkit
 	depends = python
 	source = git+https://github.com/Martin3225/KeydMapper.git#tag=v0.3.0

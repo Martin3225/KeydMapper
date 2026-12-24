@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from keyd.actions import ParsedAction, parse_action
+from ui.key_icons import KEY_ICONS
+
+
+@dataclass(frozen=True)
+class KeyIcon:
+    """Icon form of a key: ``prefix`` beside the icon, ``caption`` below it."""
+
+    name: str
+    prefix: str = ""
+    caption: str = ""
 
 
 @dataclass(frozen=True)
 class KeyDisplay:
-    """Presentation content rendered inside one visual key."""
+    """Presentation content rendered inside one visual key.
+
+    When ``icon`` is set it is drawn instead of the title and detail lines.
+    """
 
     title: str
     detail: str = ""
     badge: str = ""
     tooltip: str = ""
+    icon: KeyIcon | None = None
 
 
 PHYSICAL_KEY_LABELS = {
@@ -55,6 +70,8 @@ ACTION_TITLES = {
     "noop": "NOOP",
 }
 
+_SHORTCUT = re.compile(r"((?:[CMASG]-)*)(.+)")
+
 
 def display_for_key(key_name: str, binding: str) -> KeyDisplay:
     """Return a compact label and lossless tooltip for one visual key."""
@@ -65,8 +82,13 @@ def display_for_key(key_name: str, binding: str) -> KeyDisplay:
                 title=physical.title,
                 detail=physical.detail,
                 tooltip=key_name,
+                icon=_icon_for_shortcut(key_name),
             )
-        return KeyDisplay(title=key_name, tooltip=key_name)
+        return KeyDisplay(
+            title=key_name,
+            tooltip=key_name,
+            icon=_icon_for_shortcut(key_name),
+        )
 
     parsed = parse_action(binding)
     if parsed is None:
@@ -76,10 +98,12 @@ def display_for_key(key_name: str, binding: str) -> KeyDisplay:
                 title=physical.title,
                 detail=physical.detail,
                 tooltip=f"{key_name} = {binding}",
+                icon=_icon_for_shortcut(binding),
             )
         return KeyDisplay(
             title=binding,
             tooltip=f"{key_name} = {binding}",
+            icon=_icon_for_shortcut(binding),
         )
 
     presentation = _display_for_action(parsed)
@@ -88,7 +112,60 @@ def display_for_key(key_name: str, binding: str) -> KeyDisplay:
         detail=presentation.detail,
         badge=presentation.badge,
         tooltip=f"{key_name} = {binding}",
+        icon=_icon_for_action(parsed, presentation),
     )
+
+
+def _icon_for_shortcut(value: str, caption: str = "") -> KeyIcon | None:
+    """Return the icon of a key or shortcut, captioned with the key by default."""
+    match = _SHORTCUT.fullmatch(value)
+    if match is None:
+        return None
+    modifiers, key = match.groups()
+    name = KEY_ICONS.get(key.lower())
+    if name is None:
+        return None
+    if not caption:
+        physical = PHYSICAL_KEY_LABELS.get(key.lower())
+        caption = physical.title if physical else key
+    return KeyIcon(name, modifiers.rstrip("-"), caption)
+
+
+def _icon_for_macro(value: str, caption: str) -> KeyIcon | None:
+    """Return the icon of a macro that only repeats one key or shortcut."""
+    tokens = value.split()
+    if not tokens or any(token != tokens[0] for token in tokens):
+        return None
+    icon = _icon_for_shortcut(tokens[0], caption)
+    if icon is None or len(tokens) == 1:
+        return icon
+    return KeyIcon(
+        icon.name, f"{len(tokens)}× {icon.prefix}".rstrip(), caption
+    )
+
+
+def _icon_for_action(
+    action: ParsedAction, display: KeyDisplay
+) -> KeyIcon | None:
+    """Return the icon of the key an action finally sends, if it is just one."""
+    name = action.action_name
+    if name == "noop":
+        return KeyIcon(KEY_ICONS[name], caption=display.title)
+    if name == "macro":
+        return _icon_for_macro(action.arguments[0], display.title)
+    if name == "macro2":
+        value, caption = action.arguments[2], display.title
+    elif name in {"overload", "overloadt", "overloadt2"}:
+        value, caption = action.arguments[1], display.detail
+    else:
+        return None
+
+    nested = parse_action(value)
+    if nested is None:
+        return _icon_for_shortcut(value, caption)
+    if nested.action_name == "macro":
+        return _icon_for_macro(nested.arguments[0], caption)
+    return None
 
 
 def _display_for_action(action: ParsedAction) -> KeyDisplay:
